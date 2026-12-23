@@ -1,7 +1,7 @@
 export type ApiErrorCode = 'unauthorized' | 'forbidden' | 'conflict' | 'not_found' | 'invalid' | 'unavailable' | 'offline';
 export class CustomerApiError extends Error {
-  constructor(public readonly code: ApiErrorCode) {
-    super({ unauthorized: '로그인이 만료되었습니다. 다시 로그인해 주세요.', forbidden: '구매자 권한이 필요합니다.',
+  constructor(public readonly code: ApiErrorCode, message?: string) {
+    super(message ?? { unauthorized: '로그인이 만료되었습니다. 다시 로그인해 주세요.', forbidden: '구매자 권한이 필요합니다.',
       conflict: '가격·재고·처리 상태가 변경되었습니다. 다시 조회해 주세요.', not_found: '대상을 찾을 수 없거나 이 환경에서 사용할 수 없습니다.',
       invalid: '입력값을 확인해 주세요.', unavailable: '서버 기능을 사용할 수 없습니다.',
       offline: '연결하지 못했습니다. 처리 결과가 불명확하므로 같은 입력으로 다시 확인해 주세요.' }[code]);
@@ -30,7 +30,7 @@ export type Address = AddressInput & { id: string };
 export type Preferences = { marketingEmail: boolean; marketingSms: boolean; push: boolean };
 export type Order = { id: string; status: string; payableWon: number; expiresAt: string;
   shipments: { id: string; status: string; payableWon: number;
-    lines: { optionId: string; productName: string; optionName: string; quantity: number }[];
+    lines: { optionId: string; productName: string; optionName: string; quantity: number; claimAvailableQuantity: number }[];
     fulfillment?: { status: string; expectedShipDate: string | null; delayedReason: string | null;
       customerMessage: string | null; carrier: { displayName: string; code: string } | null; trackingNumber: string | null } | null }[] };
 export type CouponSelector = { grantId: string; code?: never } | { code: string; grantId?: never };
@@ -47,11 +47,13 @@ export type RefundCase = { id: string; checkoutOrderId: string; shipmentOrderId:
   lines: { optionId: string; productName: string; optionName: string; quantity: number }[];
   history: { fromStatus: string | null; toStatus: string; createdAt: string }[] };
 export type Confirmation = { id: string; reviewId: string | null; reviewStatus: string | null };
-export type Review = { id: string; status: string; rating: number; body: string; images: { id: string; scanStatus: string }[] };
+export type Review = { id: string; status: string; rating: number; body: string; images: { id: string; scanStatus: string }[];
+  events: { action: string; reason: string | null }[] };
 export type ClaimInput = { orderId: string; shipmentOrderId: string; optionId: string;
   kind: 'CLAIM' | 'RETURN' | 'EXCHANGE'; reasonCode: 'quality_issue' | 'damaged' | 'wrong_delivery' | 'change_of_mind' | 'other';
   reason: string; quantity: number };
-export type ClaimSummary = { id: string; kind: string; status: string; shipmentOrderId: string };
+export type ClaimSummary = { id: string; kind: string; status: string; shipmentOrderId: string; reasonCode: string;
+  productName: string; optionName: string; createdAt: string };
 export type Claim = ClaimSummary & { reason: string; quantity: number; decisionReason: string | null;
   messages: { id: string; authorRole: string; body: string }[]; evidence: { id: string }[];
   events: { action: string; afterStatus: string; occurredAt: string }[] };
@@ -241,7 +243,21 @@ export class CustomerApi {
       this.key('payment', { id, testOutcome }));
   }
   addresses() { return this.request<Address[]>('/customer/addresses'); }
-  addAddress(input: AddressInput) { return this.request<{ id: string }>('/customer/addresses', 'POST', input); }
+  /** 응답을 못 받고 같은 내용을 다시 저장하면 같은 요청 번호를 써서 서버가 한 건으로 처리하게 한다. */
+  async addAddress(input: AddressInput) {
+    try {
+      const result = await this.request<{ id: string }>('/customer/addresses', 'POST', input, this.key('address', input));
+      this.keys.delete('address'); return result;
+    } catch (error) {
+      if (!(error instanceof CustomerApiError) || error.code !== 'conflict') throw error;
+      this.keys.delete('address');
+      throw new CustomerApiError('conflict', '앞서 저장한 배송지가 바뀌었습니다. 목록을 확인한 뒤 다시 저장해 주세요.');
+    }
+  }
+  updateAddress(id: string, input: AddressInput) {
+    return this.request<{ id: string }>(`/customer/addresses/${encodeURIComponent(id)}`, 'PUT', input);
+  }
+  removeAddress(id: string) { return this.request<{ id: string }>(`/customer/addresses/${encodeURIComponent(id)}`, 'DELETE'); }
   async startAccountRequest(kind: 'signup' | 'reset', emailInput: string) {
     const email = emailInput.trim();
     if (!['signup', 'reset'].includes(kind) || !/^[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+$/.test(email)) throw new CustomerApiError('invalid');

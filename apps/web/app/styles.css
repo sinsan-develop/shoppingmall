@@ -122,7 +122,7 @@ p{line-height:1.7}
 .draft-option-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:10px}
 .draft-option-row>div{display:grid;gap:8px}
 .secondary-button{min-height:44px;padding:9px 16px;border:1px solid #a47d3b;border-radius:6px;background:#fffaf1;color:#55462b;font:inherit;cursor:pointer}
-.secondary-button:disabled{opacity:.55;cursor:not-allowed}
+.secondary-button:disabled,.secondary-button[aria-disabled=true],.refund-case-button[aria-disabled=true]{opacity:.55;cursor:not-allowed}
 .engagement-controls{display:grid;gap:12px;margin-top:20px;padding:18px;border:1px solid var(--line,#e9d2bb);border-radius:12px;background:var(--surface-card,#fffaf1)}
 .engagement-option{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .engagement-list-grid{display:grid;grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
@@ -184,3 +184,5 @@ p{line-height:1.7}
 .seller-review-actions .account-form{margin:0;align-content:start}
 .seller-review-actions .secondary-button{width:100%}
 @media(max-width:600px){.seller-review-actions{grid-template-columns:1fr}.seller-review-item{padding:16px}}
+.review-photo-list{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0 0;padding:0;list-style:none}.review-photo-list li{display:grid;gap:4px;width:110px;font-size:13px}.review-photo-list img{display:block;width:110px;height:90px;object-fit:cover;border:1px solid #e9d2bb;border-radius:6px}
+.coupon-quote label{display:block;margin-top:12px;font-size:14px;font-weight:700}.coupon-quote select,.coupon-quote input{display:block;width:100%;max-width:560px;min-height:44px;margin-top:6px;padding:10px 12px;border:1px solid #a18556;border-radius:6px;background:#fff;color:#302a20;font:inherit}.coupon-quote select:disabled,.coupon-quote input:disabled{opacity:.6}.coupon-quote fieldset{min-width:0;margin-block:16px}

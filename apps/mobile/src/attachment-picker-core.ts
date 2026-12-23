@@ -1,10 +1,12 @@
-import type { Attachment } from './customer-api';
+import { CustomerApiError, type Attachment } from './customer-api';
 
 type Asset = { uri: string; name: string; mimeType?: string; file?: { size: number; arrayBuffer(): Promise<ArrayBuffer> } };
 type LocalFile = { size: number; arrayBuffer(): Promise<ArrayBuffer>; delete(): void };
 const limit = 5 * 1024 * 1024;
+export const photoSizeMessage = '사진은 한 장에 5MiB까지 올릴 수 있습니다. 더 작은 사진을 선택해 주세요.';
+export const photoTypeMessage = 'PNG·JPEG·WebP 사진만 올릴 수 있습니다. 다른 사진을 선택해 주세요.';
 function checkSize(size: number) {
-  if (!Number.isFinite(size) || size < 1 || size > limit) throw new Error('첨부는 1바이트 이상 5MB 이하입니다.');
+  if (!Number.isFinite(size) || size < 1 || size > limit) throw new CustomerApiError('invalid', photoSizeMessage);
 }
 export async function readPickedAttachment(
   result: { canceled: boolean; assets?: Asset[] | null }, cacheUri: string,
@@ -23,7 +25,7 @@ export async function readPickedAttachment(
     local = open(asset.uri);
   }
   try {
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(asset.mimeType ?? '')) throw new Error('PNG·JPEG·WebP만 첨부할 수 있습니다.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(asset.mimeType ?? '')) throw new CustomerApiError('invalid', photoTypeMessage);
     const file = asset.file ?? local!;
     checkSize(file.size);
     const bytes = await file.arrayBuffer();

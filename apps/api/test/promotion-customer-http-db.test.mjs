@@ -133,6 +133,9 @@ test('customer lists own coupon, previews direct/code discounts and shipping wit
         code: shippingCode }] }),
     });
     assert.equal(stopped.status, 409);
+    const [{ key: freeShipment }] = freeHold.quote.shipments;
+    assert.deepEqual(await stopped.json(), { status: 'promotion_quote_conflict', reason: 'stopped',
+      shipmentKey: freeShipment });
     await pool.query('UPDATE promotion_versions SET starts_at=$2,ends_at=$3 WHERE id=$1',
       [goods.versionId, new Date(Date.now() + 3_600_000), new Date(Date.now() + 7_200_000)]);
     assert.deepEqual(await (await fetch(couponsPath, { headers: { cookie: customer } })).json(), []);
@@ -141,11 +144,28 @@ test('customer lists own coupon, previews direct/code discounts and shipping wit
       body: JSON.stringify({ goodsCoupon: { grantId } }),
     });
     assert.equal(future.status, 409);
+    assert.deepEqual(await future.json(), { status: 'promotion_quote_conflict', reason: 'not_started', shipmentKey: null });
     await pool.query('UPDATE promotion_versions SET starts_at=$2,ends_at=$3 WHERE id=$1',
       [goods.versionId, new Date(Date.now() - 7_200_000), new Date(Date.now() - 3_600_000)]);
     assert.deepEqual(await (await fetch(couponsPath, { headers: { cookie: customer } })).json(), []);
+    const goodsReason = async () => {
+      const response = await fetch(`${base}/customer/checkout/reservations/${freeHold.id}/promotions/quote`, {
+        method: 'POST', headers: { cookie: customer, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ goodsCoupon: { grantId } }) });
+      assert.equal(response.status, 409);
+      const { status, shipmentKey, ...rest } = await response.json();
+      assert.deepEqual([status, shipmentKey], ['promotion_quote_conflict', null]);
+      return rest;
+    };
+    assert.deepEqual(await goodsReason(), { reason: 'ended' });
     await pool.query('UPDATE promotion_versions SET starts_at=$2,ends_at=$3 WHERE id=$1',
       [goods.versionId, startAt, endAt]);
+    await pool.query('UPDATE promotion_versions SET minimum_eligible_goods_won=69001 WHERE id=$1', [goods.versionId]);
+    assert.deepEqual(await goodsReason(), { reason: 'minimum', minimumWon: 69001 });
+    await pool.query("UPDATE promotion_versions SET minimum_eligible_goods_won=0,scope='options',target_ids=$2 WHERE id=$1",
+      [goods.versionId, [randomUUID()]]);
+    assert.deepEqual(await goodsReason(), { reason: 'not_eligible' });
+    await pool.query("UPDATE promotion_versions SET scope='all',target_ids='{}' WHERE id=$1", [goods.versionId]);
     await pool.query('UPDATE promotion_campaigns SET total_use_limit=1 WHERE id=$1', [goods.campaignId]);
     await pool.query(`INSERT INTO promotion_uses
       (account_id,campaign_id,version_id,grant_id,reservation_id,status,idempotency_key,expires_at)
@@ -157,6 +177,10 @@ test('customer lists own coupon, previews direct/code discounts and shipping wit
       body: JSON.stringify({ goodsCoupon: { grantId } }),
     });
     assert.equal(exhausted.status, 409);
+    assert.equal((await exhausted.json()).reason, 'sold_out');
+    await pool.query('UPDATE promotion_campaigns SET total_use_limit=10,per_account_use_limit=1 WHERE id=$1', [goods.campaignId]);
+    assert.deepEqual(await goodsReason(), { reason: 'used' });
+    await pool.query('UPDATE promotion_campaigns SET total_use_limit=1,per_account_use_limit=2 WHERE id=$1', [goods.campaignId]);
     await pool.query('DELETE FROM promotion_uses WHERE campaign_id=$1', [goods.campaignId]);
     const releasedFree = await fetch(`${base}/customer/checkout/reservations/${freeHold.id}`, {
       method: 'DELETE', headers: { cookie: customer, origin },
@@ -167,6 +191,7 @@ test('customer lists own coupon, previews direct/code discounts and shipping wit
       body: JSON.stringify({ goodsCoupon: { grantId } }),
     });
     assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).reason, 'reservation');
     const categoryId = (await pool.query('SELECT category_id FROM products WHERE id=$1',
       [product.productId])).rows[0].category_id;
     const sellerBId = (await pool.query('SELECT id FROM sellers WHERE display_name=$1',
@@ -206,6 +231,32 @@ test('customer lists own coupon, previews direct/code discounts and shipping wit
       headers: { cookie: customer, origin, 'content-type': 'application/json' },
       body: JSON.stringify(bothSelection) });
     assert.equal(overLimit.status, 409);
+    assert.equal((await overLimit.json()).reason, 'sold_out');
+
+    // 틀린 코드는 고객마다 15분에 10번까지만 받고, 동시에 보내도 넘지 못한다
+    const quoteTwo = (body) => fetch(bothPath, { method: 'POST',
+      headers: { cookie: customer, origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const wrong = await Promise.all(Array.from({ length: 14 }, (_, index) =>
+      quoteTwo({ goodsCoupon: { code: `NOPE${index}` } })));
+    assert.deepEqual(wrong.map((response) => response.status).sort(), [...Array(10).fill(404), ...Array(4).fill(429)]);
+    assert.deepEqual(await wrong.find((response) => response.status === 429).json(), { status: 'promotion_code_limited' });
+    await pool.query('UPDATE promotion_campaigns SET total_use_limit=10 WHERE id=$1', [goods.campaignId]);
+    assert.equal((await quoteTwo({ goodsCoupon: { code: goodsCode } })).status, 429);
+    assert.equal((await quoteTwo({ goodsCoupon: { grantId } })).status, 201, 'a held coupon stays usable');
+    const orderWith = (goodsCoupon) => fetch(`${base}/customer/checkout/orders`, { method: 'POST',
+      headers: { cookie: customer, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ reservationId: two.id, addressId: randomUUID(), expectedPayableWon: 1, selections: { goodsCoupon } }) });
+    assert.equal((await orderWith({ code: 'NOPE-ORDER' })).status, 429, 'orders cannot be used to guess codes');
+    const attempts = (await pool.query(`SELECT details::text AS details FROM audit_events
+      WHERE actor_account_id=$1 AND action='promotion_code_rejected'`, [customerId])).rows;
+    assert.equal(attempts.length, 10);
+    assert.doesNotMatch(JSON.stringify(attempts), /NOPE/);
+    await pool.query(`UPDATE audit_events SET occurred_at=now()-interval '16 minutes'
+      WHERE actor_account_id=$1 AND action='promotion_code_rejected'`, [customerId]);
+    assert.equal((await quoteTwo({ goodsCoupon: { code: goodsCode } })).status, 201);
+    assert.equal((await orderWith({ code: 'NOPE-ORDER' })).status, 404);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM audit_events WHERE actor_account_id=$1
+      AND action='promotion_code_rejected' AND occurred_at>now()-interval '15 minutes'`, [customerId])).rows[0].n, 1);
   } finally {
     if (app) await app.close();
     if (customerId) {

@@ -37,7 +37,7 @@
 | 분류 Y | 제외 | Y 사건만 | Y에 연결된 고정 부분 금액 3,000원 |
 | 개별 판매자 | X·Y 사건을 같은 판매자 구획에 구분 | 포함 | 기간 전체의 고정 금액 13,000원 |
 
-관리자 `GET /admin/settlement?from=YYYY-MM-DD&to=YYYY-MM-DD`에 `categoryId` 또는 `sellerId`를 선택적으로 붙인다. 반환되는 `groups`·`totals`는 조회 기간에 발생한 사건, `lateGroups`·`lateTotals`는 해당 기간 안에서 과거 확정 연결에서 빠진 늦은 사건, `completions[].frozenTotals`는 당시 연결된 사건의 항목별 금액이다. 분류 필터를 주면 `frozenTotals`는 그 분류에 해당하는 연결 사건의 **부분 금액**이다. 화면의 기간 확정 입력은 판매자 한 명과 전체 기간에 적용되며, 분류 필터가 별도의 분류 단위 확정을 만들지 않는다. 판매자는 `GET /seller/settlement?from=...&to=...`에서 자기 자료만 읽고 `categoryId`·`sellerId`를 직접 지정할 수 없다.
+관리자 `GET /admin/settlement?from=YYYY-MM-DD&to=YYYY-MM-DD`에 `categoryId` 또는 `sellerId`를 선택적으로 붙인다. 반환되는 `groups`·`totals`는 조회 기간에 발생한 사건, `lateGroups`·`lateTotals`는 해당 기간 안에서 과거 확정 연결에서 빠진 늦은 사건, `completions[].frozenTotals`는 당시 연결된 사건의 항목별 금액이다. 분류 필터를 주면 `frozenTotals`는 그 분류에 해당하는 연결 사건의 **부분 금액**이다. 화면의 기간 확정 입력은 판매자 한 명과 전체 기간에 적용되며, 분류 필터가 별도의 분류 단위 확정을 만들지 않는다. `POST /admin/settlement/completions`는 `sellerId`·`from`·`to`·`reason`과 함께 관리자가 화면에서 본 그 판매자의 사건 건수 `expectedEventCount`(0 이상 정수)를 필수로 받는다. 사건은 추가만 되므로 확정 시점에 연결되는 건수가 다르면 확정하지 않고 409 `settlement_content_changed`를 반환하며, 화면은 새 내역을 다시 불러온다. 분류 필터 때문에 일부 사건만 보고 있을 때도 같은 이유로 거절되므로 전체 분류로 조회한 뒤 확정한다. 기간이 겹치면 기존대로 409 `settlement_period_overlap`이다. 판매자는 `GET /seller/settlement?from=...&to=...`에서 자기 자료만 읽고 `categoryId`·`sellerId`를 직접 지정할 수 없다.
 
 사건이 하나도 연결되지 않은 0원 기간은 기간 기록 당시의 판매자 분류 스냅샷으로 조회한다. 과거에 이미 저장된 기간의 분류를 현재 분류로 조용히 소급하지 않는다. `0023`은 기존 기간 행이 있으면 적용을 거부한다.
 

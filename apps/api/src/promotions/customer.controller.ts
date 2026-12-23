@@ -1,9 +1,9 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Inject,
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpException, Inject,
   NotFoundException, Param, Post, Req, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { readToken, requireOrigin } from '../auth/controller.js';
 import { AuthRepository } from '../auth/repository.js';
 import { DatabaseService } from '../db/service.js';
-import { CustomerPromotionService } from './customer-service.js';
+import { CustomerPromotionService, PromotionConflict } from './customer-service.js';
 
 type RequestHeaders = { headers: { cookie?: string; origin?: string } };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,8 +40,13 @@ export class CustomerPromotionController {
       if (['Invalid promotion selection', 'Invalid coupon selector', 'Invalid shipping support'].includes(message))
         throw new BadRequestException({ status: 'invalid_promotion_selection', reason: message });
       if (message === 'Promotion unavailable') throw new NotFoundException();
-      if (['Promotion conflict', 'Reservation unavailable', 'Reserved product changed'].includes(message))
-        throw new ConflictException({ status: 'promotion_quote_conflict' });
+      if (message === 'Promotion code limited') throw new HttpException({ status: 'promotion_code_limited' }, 429);
+      if (error instanceof PromotionConflict) throw new ConflictException({ status: 'promotion_quote_conflict',
+        reason: error.reason, shipmentKey: error.shipmentKey,
+        ...(error.minimumWon === undefined ? {} : { minimumWon: error.minimumWon }) });
+      if (message === 'Reservation unavailable' || message === 'Reserved product changed')
+        throw new ConflictException({ status: 'promotion_quote_conflict', shipmentKey: null,
+          reason: message === 'Reservation unavailable' ? 'reservation' : 'product' });
       throw error;
     }
   }

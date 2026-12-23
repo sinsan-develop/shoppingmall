@@ -9,7 +9,7 @@ import AdminSupportClaimsPage, { AdminSupportClaimsView } from
 const claim = { id: 'claim-1',orderId: 'order-1',shipmentOrderId: 'shipment-1',
   optionId: 'option-1',productId: 'product-1',sellerId: 'seller-1',
   kind: 'EXCHANGE',reasonCode: 'wrong_delivery',reason: '오배송',quantity: 1,
-  status: 'SELLER_REPLIED',goodsRefundWon: 0,policyVersion: 1,
+  status: 'SELLER_REPLIED',version: 2,goodsRefundWon: 0,policyVersion: 1,
   decisionReason: null,decidedAt: null,createdAt: '2026-10-07T00:00:00Z',
   messages: [{ id: 'message-1',authorRole: 'seller',body: '오배송 확인',
     createdAt: '2026-10-07T00:00:00Z' }],
@@ -37,6 +37,8 @@ test('admin support claims use a private role page and expose the approved mock 
     import.meta.url), 'utf8');
   assert.match(source,/decisionKeys\.current/);
   assert.match(source,/idempotency-key/);
+  assert.match(source,/\{ decision,reason,version: selected\.version \}/,
+    'a decision must name the claim version the admin is looking at');
   assert.match(source,/credentials: 'include'/);
 });
 

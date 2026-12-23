@@ -57,8 +57,8 @@ export function ProductDetailView({ product, loading = false, error }: ViewProps
           </div>
         </div>
         <section className="detail-description" aria-label="상품 설명"><h2>상품 설명</h2><p>{product.description}</p></section>
-        <ProductQuestions key={product.productId} productId={product.productId} title={product.title} />
-        <PublicCustomerReviews key={product.productId} productId={product.productId} />
+        <ProductQuestions key={`questions-${product.productId}`} productId={product.productId} title={product.title} />
+        <PublicCustomerReviews key={`reviews-${product.productId}`} productId={product.productId} />
       </>}
   </main>;
 }

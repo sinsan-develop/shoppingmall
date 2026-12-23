@@ -14,7 +14,7 @@ test('settlement routes deny anonymous read and reject cross-origin completion',
     const completion = await fetch(`${base}/admin/settlement/completions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sellerId: '11111111-1111-4111-8111-111111111111',
-        from: '2026-05-01', to: '2026-05-20', reason: 'test' }),
+        from: '2026-05-01', to: '2026-05-20', reason: 'test', expectedEventCount: 0 }),
     });
     assert.equal(completion.status, 403);
     const commission = await fetch(`${base}/admin/settlement/commissions`, {

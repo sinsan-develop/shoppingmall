@@ -16,6 +16,6 @@ test('앱 캐시 복사본만 읽고 삭제하며 원본 URI는 거부한다', a
 });
 test('큰 파일은 메모리에 읽기 전에 거부하고 선택 복사본을 정리한다', async () => {
   let reads = 0, deletes = 0;
-  await assert.rejects(readPickedAttachment({ canceled: false, assets: [{ uri: 'file:///cache/a.png', name: 'a.png', mimeType: 'image/png' }] }, 'file:///cache/', () => ({ size: 5 * 1024 * 1024 + 1, arrayBuffer: async () => { reads++; return new ArrayBuffer(0); }, delete: () => { deletes++; } })), /5MB/);
+  await assert.rejects(readPickedAttachment({ canceled: false, assets: [{ uri: 'file:///cache/a.png', name: 'a.png', mimeType: 'image/png' }] }, 'file:///cache/', () => ({ size: 5 * 1024 * 1024 + 1, arrayBuffer: async () => { reads++; return new ArrayBuffer(0); }, delete: () => { deletes++; } })), { code: 'invalid', message: /5MiB까지/ });
   assert.equal(reads, 0); assert.equal(deletes, 1);
 });

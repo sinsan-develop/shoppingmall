@@ -249,14 +249,15 @@ export class AdminSupportClaimController {
     const { pool, actor } = await context(this.database, request, 'admin');
     const key = request.headers['idempotency-key'];
     if (!key || !uuid.test(key) || !value || typeof value !== 'object' ||
-        Array.isArray(value) || Object.keys(value).sort().join(',') !== 'decision,reason')
+        Array.isArray(value) || Object.keys(value).sort().join(',') !== 'decision,reason,version')
       throw new BadRequestException({ status: 'invalid_support' });
-    const body = value as { decision?: unknown; reason?: unknown };
+    const body = value as { decision?: unknown; reason?: unknown; version?: unknown };
     if (!['approve','reject'].includes(String(body.decision)) ||
-        typeof body.reason !== 'string')
+        typeof body.reason !== 'string' || !Number.isInteger(body.version) ||
+        Number(body.version) < 1)
       throw new BadRequestException({ status: 'invalid_support' });
     const input = { claimId,adminAccountId: actor.accountId,
-      reason: body.reason,idempotencyKey: key };
+      reason: body.reason,version: body.version as number,idempotencyKey: key };
     if (body.decision === 'reject') return handle(() => rejectClaim(pool, input));
     requireLocalMockRefund(request);
     const reserved = await handle(() => approveClaim(pool, input));

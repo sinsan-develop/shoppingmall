@@ -21,7 +21,7 @@ test('actual HTTP confines settlement reads to role and seller, with admin-only 
     assert.equal(identity, process.env.S6_EVENT_TEST_DB_SYSTEM_ID);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n, 0);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations'))
-      .rows[0].n, 24);
+      .rows[0].n, 28);
     const runId = process.env.S6_BROWSER_QA_RUN_ID ?? randomBytes(4).toString('hex');
     const names = qaNames(runId);
     await runQaCatalogFixture('seed', runId, process.env.DATABASE_URL, password);
@@ -91,12 +91,43 @@ test('actual HTTP confines settlement reads to role and seller, with admin-only 
     assert.equal((await fetch(`${sellerPath}&sellerId=${b.id}`,
       { headers: { cookie: sellerA } })).status, 400);
     const completionPath = `${base}/admin/settlement/completions`;
-    const body = JSON.stringify({ sellerId: a.id, from: '2026-05-01',
-      to: '2026-05-20', reason: 'QA 오프라인 확인' });
+    const seen = { sellerId: a.id, from: '2026-05-01', to: '2026-05-20',
+      reason: 'QA 오프라인 확인', expectedEventCount: own.groups[0].items.length };
+    const body = JSON.stringify(seen);
     for (const cookie of [sellerA, customer]) {
       assert.equal((await fetch(completionPath, { method: 'POST',
         headers: { cookie, origin, 'content-type': 'application/json' }, body })).status, 403);
     }
+    const unseen = { ...seen, expectedEventCount: undefined };
+    for (const [value, status, reason] of [[unseen, 400, 'invalid_settlement_completion'],
+      [{ ...seen, expectedEventCount: 0 }, 409, 'settlement_content_changed']]) {
+      const refused = await fetch(completionPath, { method: 'POST',
+        headers: { cookie: admin, origin, 'content-type': 'application/json' },
+        body: JSON.stringify(value) });
+      assert.equal(refused.status, status);
+      assert.equal((await refused.json()).status, reason);
+    }
+    for (const category of [a.categoryId, otherCategory]) {
+      const eventId = randomUUID();
+      await pool.query(`INSERT INTO settlement_events
+        (dedupe_key,kind,amount_won,occurred_at,seller_id,seller_name,
+         seller_category_id,seller_category_name,source_event_kind,source_event_id,
+         recorded_by,reason)
+        SELECT $1,'commission',100,'2026-07-01T00:00:00Z',$2,$3,
+          category.id,category.name,'manual_commission',$4,$5,'QA 분류 이력'
+        FROM seller_categories category WHERE category.id=$6`,
+      [`qa:${eventId}`, a.id, a.name, eventId, adminId, category]);
+    }
+    const july = { from: '2026-07-01', to: '2026-07-31' };
+    const partial = await (await fetch(`${base}/admin/settlement?${new URLSearchParams({ ...july,
+      categoryId: a.categoryId })}`, { headers: { cookie: admin } })).json();
+    assert.equal(partial.groups[0].items.length, 1);
+    const partialCompletion = await fetch(completionPath, { method: 'POST',
+      headers: { cookie: admin, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...seen, ...july, expectedEventCount: partial.groups[0].items.length }) });
+    assert.equal(partialCompletion.status, 409, 'a category view hides other events of the seller');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM seller_settlement_periods'))
+      .rows[0].n, 0, 'a refused completion must not leave a period');
     const completed = await fetch(completionPath, { method: 'POST',
       headers: { cookie: admin, origin, 'content-type': 'application/json' }, body });
     assert.equal(completed.status, 201);

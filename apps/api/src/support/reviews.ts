@@ -265,10 +265,10 @@ async function inReviewTransaction<T>(db: Db, operation: (client: PoolClient) =>
 }
 
 export async function approveReview(db: Db, input: { reviewId: string; adminAccountId: string;
-  idempotencyKey: string; store?: ImageQuarantine;
+  version: number; idempotencyKey: string; store?: ImageQuarantine;
   scan?: (bytes: Buffer) => Promise<void> }) {
   if (!uuid.test(input.reviewId) || !uuid.test(input.adminAccountId) ||
-      !uuid.test(input.idempotencyKey))
+      !uuid.test(input.idempotencyKey) || !Number.isInteger(input.version) || input.version < 1)
     throw new Error('Invalid support request');
   return inReviewTransaction(db, async (client) => {
     const review = (await client.query<ReviewRow & { rating: number; body: string }>(`
@@ -283,10 +283,12 @@ export async function approveReview(db: Db, input: { reviewId: string; adminAcco
         AND after_value->>'idempotencyKey'=$2`,
     [input.adminAccountId, input.idempotencyKey])).rows[0];
     if (retry) {
-      if (retry.reviewId !== review.id) throw new Error('Support conflict');
+      if (retry.reviewId !== review.id || retry.version !== input.version)
+        throw new Error('Support conflict');
       return { id: review.id, status: 'APPROVED', version: retry.version };
     }
-    if (review.status !== 'PENDING') throw new Error('Support conflict');
+    if (review.status !== 'PENDING' || review.version !== input.version)
+      throw new Error('Support conflict');
     const images = (await client.query<{ id: string; objectKey: string }>(`
       SELECT id,object_key AS "objectKey" FROM support_review_images
       WHERE review_id=$1 ORDER BY id FOR UPDATE`, [review.id])).rows;

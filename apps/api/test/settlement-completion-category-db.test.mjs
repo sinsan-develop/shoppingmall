@@ -29,7 +29,7 @@ test('zero-event completion keeps its completion-time category after seller chan
     const seller = (await client.query(`INSERT INTO sellers(category_id,display_name)
       VALUES ($1,'분류 변경 판매자') RETURNING id`, [x])).rows[0].id;
     const completed = await completeSellerPeriod(client, admin, { sellerId: seller,
-      from: '2026-05-01', to: '2026-05-20', reason: '0건 확인' });
+      from: '2026-05-01', to: '2026-05-20', reason: '0건 확인', expectedEventCount: 0 });
     const snapshot = (await client.query(`SELECT seller_category_id_at_completion AS id,
       seller_category_name_at_completion AS name FROM seller_settlement_periods
       WHERE id=$1`, [completed.id])).rows[0];
@@ -87,7 +87,7 @@ test('one completion splits linked X and Y event totals without changing whole-p
     }
     await client.query('UPDATE sellers SET category_id=$1 WHERE id=$2', [y, seller]);
     const completed = await completeSellerPeriod(client, admin, { sellerId: seller,
-      from: '2026-05-01', to: '2026-05-20', reason: '혼합 기간 확인' });
+      from: '2026-05-01', to: '2026-05-20', reason: '혼합 기간 확인', expectedEventCount: 2 });
     const filters = { from: '2026-05-01', to: '2026-05-20', sellerId: seller };
     const all = await readSettlement(client, parseSettlementQuery(filters));
     const xReport = await readSettlement(client, parseSettlementQuery({ ...filters, categoryId: x }));

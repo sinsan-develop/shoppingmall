@@ -33,6 +33,8 @@ test('admin reviews expose reports and scan-gated approval with reasoned hiding'
     import.meta.url),'utf8');
   assert.match(source,/idempotency-key/);
   assert.match(source,/response\.status === 503/);
+  assert.match(source,/action === 'approve' \? \{ version: selected\.version \}/,
+    'approval must name the version the admin is looking at');
 });
 
 test('admin review operations localize display codes while preserving API values and authored text', () => {

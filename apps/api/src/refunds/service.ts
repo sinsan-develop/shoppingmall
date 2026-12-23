@@ -80,6 +80,15 @@ export async function createRefundCaseWithDisposition(pool: Pool, input: { actor
     if (original.rows.length !== lines.length || original.rows.some((row, index) =>
       row.optionId !== lines[index].optionId || lines[index].quantity > row.quantity))
       throw new Error('Invalid refund request');
+    const occupied = await client.query<{ optionId: string; quantity: number }>(
+      `SELECT l.option_id AS "optionId",sum(l.quantity)::int AS quantity FROM refund_case_lines l
+       JOIN refund_cases c ON c.id=l.refund_case_id WHERE l.shipment_order_id=$1
+       AND c.status IN ('APPROVED','PROCESSING','REFUNDED','REVIEW_REQUIRED') GROUP BY l.option_id`,
+    [input.shipmentOrderId]);
+    const occupiedByOption = new Map(occupied.rows.map((row) => [row.optionId, row.quantity]));
+    if (original.rows.some((row, index) =>
+      lines[index].quantity > row.quantity - (occupiedByOption.get(row.optionId) ?? 0)))
+      throw new Error('Refund conflict');
     const inserted = await client.query<{ id: string }>(`INSERT INTO refund_cases
       (checkout_order_id,shipment_order_id,requester_account_id,requester_role,
        reason_code,reason,idempotency_key,request_fingerprint)

@@ -346,19 +346,19 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.deepEqual(await (await fetch(base + publicPath)).json(),
         { items: [], nextCursor: null }, 'PENDING review must not be public');
       const approvalPath = `/admin/support/reviews/${httpReview.id}/approve`;
-      assert.equal((await reviewRequest(customer, approvalPath, 'POST', {})).status, 403);
-      assert.equal((await reviewRequest(fulfillmentAccount, approvalPath, 'POST', {})).status, 403);
+      assert.equal((await reviewRequest(customer, approvalPath, 'POST', { version: 2 })).status, 403);
+      assert.equal((await reviewRequest(fulfillmentAccount, approvalPath, 'POST', { version: 2 })).status, 403);
       const image = (await client.query(`INSERT INTO support_review_images
         (review_id,object_key,mime_type,size_bytes)
         VALUES ($1,$2,'image/webp',100) RETURNING id`,
       [httpReview.id, `quarantine/${randomUUID()}.webp`])).rows[0].id;
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {})).status,
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 2 })).status,
         503, 'image without scan PASS must fail closed');
       assert.deepEqual(await (await fetch(base + publicPath)).json(),
         { items: [], nextCursor: null });
       await client.query(`UPDATE support_review_images SET scan_status='PASS',
         scanned_at=now() WHERE id=$1`, [image]);
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {},
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 2 },
         randomUUID())).status, 503,
       'DB PASS flag alone cannot approve a missing image file');
       uploadRoot = await mkdtemp(join(tmpdir(), 'shoppingmall-upload-s52-review-'));
@@ -402,7 +402,7 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.equal((await reviewRequest(customer, customerPreview, 'GET')).status, 200);
       assert.equal((await reviewRequest(productSellerAccount, adminPreview, 'GET')).status, 200);
       process.env.CLAMD_PORT = '1';
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {},
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 },
         randomUUID())).status, 503, 'scanner unavailable must fail closed');
       let scanVerdict = 'stream: TEST FOUND\0';
       let scanFrames = 0;
@@ -417,21 +417,21 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
         scanServer.listen(0, '127.0.0.1', done);
       });
       process.env.CLAMD_PORT = String(scanServer.address().port);
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {},
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 },
         randomUUID())).status, 503, 'scanner rejection must leave review private');
       assert.equal((await client.query('SELECT scan_status FROM support_review_images WHERE id=$1',
         [imageId])).rows[0].scan_status, 'PENDING');
       scanVerdict = 'stream: OK\0';
       alterDuringScan = true;
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {},
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 },
         randomUUID())).status, 503, 'file change between scan and approval must fail closed');
       await writeFile(imagePath, originalBytes);
       alterDuringScan = false;
-      const approved = await reviewRequest(productSellerAccount, approvalPath, 'POST', {});
+      const approved = await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 });
       assert.equal(approved.status, 200);
       assert.equal((await approved.json()).status, 'APPROVED');
       assert.ok(scanFrames >= 2, 'approval must send actual file bytes to the scanner');
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {})).status, 200);
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 })).status, 200);
       const published = await (await fetch(base + publicPath)).json();
       assert.equal(published.items.length, 1);
       assert.equal(published.items[0].id, httpReview.id);
@@ -459,8 +459,18 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.deepEqual(await (await fetch(base + publicPath)).json(),
         { items: [], nextCursor: null }, 'edit must require new approval');
       assert.equal((await fetch(base + imagePublicPath)).status, 404);
-      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', {},
-        randomUUID())).status, 200);
+      for (const invalid of [{}, { version: 0 }, { version: '4' }, { version: 4, force: true }])
+        assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', invalid,
+          randomUUID())).status, 400, 'approval must name the reviewed version');
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 },
+        randomUUID())).status, 409, 'approval of an older version must not publish unseen content');
+      assert.deepEqual(await (await fetch(base + publicPath)).json(),
+        { items: [], nextCursor: null }, 'refused approval must keep the review private');
+      const reapprovalKey = randomUUID();
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 4 },
+        reapprovalKey)).status, 200);
+      assert.equal((await reviewRequest(productSellerAccount, approvalPath, 'POST', { version: 3 },
+        reapprovalKey)).status, 409, 'approval key cannot be reused for another version');
       assert.equal((await (await fetch(base + publicPath)).json()).items[0].body, '재수정 웹 리뷰');
       const reportPath = `${detailPath}/reports`;
       assert.equal((await reviewRequest(fulfillmentAccount, reportPath, 'POST',
@@ -494,14 +504,14 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.equal(JSON.stringify(hiddenDetail).includes(reeditKey), false);
       assert.equal(JSON.stringify(hiddenDetail).includes('허위 리뷰'), false,
         'another customer report reason must remain admin-private');
-      const textOnly = await reviews.approveReview(client, { reviewId: review.id,
+      const textOnly = await reviews.approveReview(client, { reviewId: review.id, version: edited.version,
         adminAccountId: productSellerAccount, idempotencyKey: randomUUID() });
       assert.equal(textOnly.status, 'APPROVED', 'text-only review needs no upload store');
       const secondReview = await reviews.createReview(client, {
         confirmationId: secondConfirmation.id, customerAccountId: customer,
         rating: 4, body: '두번째 확인 리뷰', idempotencyKey: randomUUID(),
       });
-      await reviews.approveReview(client, { reviewId: secondReview.id,
+      await reviews.approveReview(client, { reviewId: secondReview.id, version: secondReview.version,
         adminAccountId: productSellerAccount, idempotencyKey: randomUUID() });
       const publicFirst = await (await fetch(`${base}${publicPath}?limit=1`)).json();
       assert.equal(publicFirst.items.length, 1);
@@ -592,7 +602,7 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
         `mock:payment:${randomUUID()}`,fingerprint]);
       const approvalInput = { claimId: approvalClaim.id,
         adminAccountId: productSellerAccount,reason: '출고 품목 환불 승인',
-        idempotencyKey: randomUUID() };
+        version: 1,idempotencyKey: randomUUID() };
       const approvedClaim = await claims.approveClaim(client, approvalInput,
         { APP_ENV: 'development',PAYMENT_MODE: 'mock' });
       assert.equal(approvedClaim.status, 'REFUND_PROCESSING');
@@ -668,7 +678,10 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       }
       const customerClaims = await (await reviewRequest(customer,
         `${claimPath}?limit=50`, 'GET')).json();
-      assert.ok(customerClaims.items.some((item) => item.id === httpClaim.id));
+      const listedClaim = customerClaims.items.find((item) => item.id === httpClaim.id);
+      const claimedLine = afterClaim.shipments[0].lines[0];
+      assert.deepEqual([listedClaim.productName, listedClaim.optionName], [claimedLine.productName, claimedLine.optionName]);
+      assert.deepEqual([customerClaim.productName, customerClaim.optionName], [claimedLine.productName, claimedLine.optionName]);
       const productSellerClaims = await (await reviewRequest(sellerSupportAccount,
         '/seller/support/claims?limit=50', 'GET')).json();
       assert.ok(productSellerClaims.items.some((item) => item.id === httpClaim.id));
@@ -747,7 +760,27 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
         WHERE claim_id=$1`, [httpClaim.id])).rows[0].n, 5);
       const decisionPath = `/admin/support/claims/${httpClaim.id}/decision`;
       const decisionKey = randomUUID();
-      const rejectBody = { decision: 'reject', reason: '비공개 증빙과 답변을 검토했습니다' };
+      const readClaimVersion = async (id) => (await (await reviewRequest(productSellerAccount,
+        `/admin/support/claims/${id}`, 'GET')).json()).version;
+      const seenVersion = await readClaimVersion(httpClaim.id);
+      const staleBody = { decision: 'reject', reason: '비공개 증빙과 답변을 검토했습니다',
+        version: seenVersion };
+      assert.equal((await reply(sellerSupportAccount, '심사 중 도착한 답변',
+        randomUUID())).status, 200);
+      const staleDecision = await reviewRequest(productSellerAccount, decisionPath,
+        'POST', staleBody, randomUUID());
+      assert.equal(staleDecision.status, 409,
+        'a rejection based on an unseen seller reply must be refused');
+      const undecided = await (await reviewRequest(productSellerAccount,
+        adminClaimPath, 'GET')).json();
+      assert.equal(undecided.status, 'SELLER_REPLIED');
+      assert.equal(undecided.events.some((event) => event.action === 'REJECTED'), false);
+      assert.equal(undecided.version, seenVersion + 1);
+      const rejectBody = { ...staleBody, version: undecided.version };
+      for (const invalid of [undefined, '8', 0, 1.5])
+        assert.equal((await reviewRequest(productSellerAccount, decisionPath, 'POST',
+          { ...rejectBody, version: invalid }, randomUUID())).status, 400,
+        'a decision must name the claim version the admin saw');
       assert.equal((await reviewRequest(customer, decisionPath, 'POST', rejectBody,
         randomUUID())).status, 403);
       assert.equal((await reviewRequest(sellerSupportAccount, decisionPath, 'POST', rejectBody,
@@ -762,6 +795,9 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
         'POST', rejectBody, decisionKey)).json()).id, httpClaim.id);
       assert.equal((await reviewRequest(productSellerAccount, decisionPath, 'POST',
         { ...rejectBody, reason: '다른 결정' }, decisionKey)).status, 409);
+      assert.equal((await reviewRequest(productSellerAccount, decisionPath, 'POST',
+        { ...rejectBody, version: seenVersion }, decisionKey)).status, 409,
+      'a decision key cannot be reused for another claim version');
       assert.equal((await reviewRequest(productSellerAccount,
         `/admin/support/claims/${remainingClaim.id}/decision`, 'POST', rejectBody,
         decisionKey)).status, 409);
@@ -783,9 +819,18 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
         VALUES ($1,'mock',$2,'APPROVED',$3,$4,20000,$5,'APPLIED',now())`,
       [partialPayment,`mock:event:${randomUUID()}`,partiallyRefunded.orderId,
         `mock:payment:${randomUUID()}`,fingerprint]);
-       const partialApproval = await approveClaim(client, { claimId: remainingClaim.id,
-         adminAccountId: productSellerAccount,reason: 'PRE 잔량만 승인',
-         idempotencyKey: randomUUID() }, { APP_ENV: 'development',PAYMENT_MODE: 'mock' });
+      const remainingVersion = await readClaimVersion(remainingClaim.id);
+      assert.equal((await reviewRequest(sellerSupportAccount,
+        `/seller/support/claims/${remainingClaim.id}/replies`, 'POST',
+        { body: '승인 직전 도착한 답변' }, randomUUID())).status, 200);
+      const approveAt = (version) => approveClaim(client, { claimId: remainingClaim.id,
+        adminAccountId: productSellerAccount,reason: 'PRE 잔량만 승인',version,
+        idempotencyKey: randomUUID() }, { APP_ENV: 'development',PAYMENT_MODE: 'mock' });
+      await assert.rejects(() => approveAt(remainingVersion), /Support conflict/,
+        'an approval based on an unseen seller reply must be refused');
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM refund_cases
+        WHERE post_shipment_claim_id=$1`, [remainingClaim.id])).rows[0].n, 0);
+      const partialApproval = await approveAt(remainingVersion + 1);
       assert.equal(partialApproval.goodsRefundWon, 10000);
       assert.deepEqual((await client.query(`SELECT sum(goods_refund_won)::int AS goods,
         sum(shipping_refund_won)::int AS shipping FROM refund_cases

@@ -24,7 +24,7 @@ test('only admin completes one seller period; overlap is rejected without affect
     await client.query(`INSERT INTO account_roles(account_id,role,seller_id)
       VALUES ($1,'seller',$2)`, [sellerActor, sellers[0]]);
     const period = { sellerId: sellers[0], from: '2026-05-01', to: '2026-05-20',
-      reason: '오프라인 송금 확인' };
+      reason: '오프라인 송금 확인', expectedEventCount: 0 };
     await assert.rejects(() => completeSellerPeriod(client, sellerActor, period),
       /Settlement access denied/);
     const completed = await completeSellerPeriod(client, admin, period);

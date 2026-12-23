@@ -1,19 +1,44 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { PrivateImage } from '../private-image';
 
 type Line = { productId: string; optionId: string; productName: string;
   optionName: string; quantity: number; remainingQuantity: number };
 type Confirmation = { id: string; reviewId: string | null; reviewStatus: string | null };
 type Review = { id: string; rating: number; body: string; status: string;
-  images?: { id: string; sizeBytes: number; scanStatus: string }[] };
+  images?: { id: string; sizeBytes: number; scanStatus: string }[];
+  events?: { action: string; reason: string | null }[] };
+const maxPhotos = 5;
+
+export function hiddenReviewReason(events: Review['events']): string | undefined {
+  return events?.findLast(({ action }) => action === 'HIDDEN')?.reason ?? undefined;
+}
+const signedOut = '로그인이 끝났습니다. 다시 로그인한 뒤 시도해 주세요';
+export function reviewSaveFailure(status: number): string {
+  if (status === 401 || status === 403) return signedOut;
+  if (status === 404) return '본인 구매확정 또는 리뷰를 찾을 수 없습니다';
+  return '리뷰 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요';
+}
+export function reviewImageFailure(status: number,reason?: string): string {
+  if (status === 400) return '사진 파일을 읽을 수 없습니다. 다른 사진을 선택해 주세요';
+  if (status === 401 || status === 403) return signedOut;
+  if (status === 404) return '본인 리뷰를 찾을 수 없습니다';
+  if (status === 409) return reason === 'image_limit' ?
+    '리뷰 사진은 최대 5장까지 등록할 수 있습니다' : '리뷰 상태가 달라져 사진을 등록하지 못했습니다';
+  if (status === 413) return '사진이 너무 큽니다. 5MiB 이내의 더 작은 사진을 선택해 주세요';
+  if (status === 503) return '이미지 저장소를 사용할 수 없습니다';
+  return '사진 등록 결과를 확인하지 못했습니다. 같은 사진으로 다시 시도해 주세요';
+}
 export function CustomerReviewImages({ review,origin }: { review:Review;origin:string }) {
-  return review.images?.length ? <ul>{review.images.map((image) => <li key={image.id}>
-    <a className="text-link" target="_blank" rel="noopener noreferrer"
-      href={`${origin}/customer/support/reviews/${encodeURIComponent(review.id)}/images/${encodeURIComponent(image.id)}/preview`}>
-      등록된 사진</a> · {image.sizeBytes}바이트 ·
-      {image.scanStatus === 'PASS' ? ' 확인됨' : ' 확인 대기'}
-  </li>)}</ul> : null;
+  return review.images?.length ? <ul className="review-photo-list">{review.images.map((image,index) => {
+    const src = `${origin}/customer/support/reviews/${encodeURIComponent(review.id)}/images/${encodeURIComponent(image.id)}/preview`;
+    return <li key={image.id}>
+      <PrivateImage src={src} alt={`내 리뷰 사진 ${index + 1}`} />
+      <span><a className="text-link" target="_blank" rel="noopener noreferrer" href={src}>사진 {index + 1}</a>
+        {' '}· {image.scanStatus === 'PASS' ? '확인됨' : '확인 대기'}</span>
+    </li>;
+  })}</ul> : null;
 }
 export function reviewStatusLabel(status: string | null) {
   switch (status) {
@@ -122,9 +147,27 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
     finally { setBusy(false); }
   }
 
+  /** 보고 있는 사이 숨겨진 리뷰면 화면을 숨김 상태로 바꾼다. 다른 충돌이면 쓴 내용을 그대로 둔다. */
+  async function showIfHidden(reviewId: string | null | undefined): Promise<boolean> {
+    if (!reviewId) return false;
+    const response = await fetch(`${apiOrigin}/customer/support/reviews/${encodeURIComponent(reviewId)}`,
+      { credentials: 'include',cache: 'no-store' });
+    if (!response.ok) return false;
+    const found = await response.json() as Review;
+    if (found.status !== 'HIDDEN') return false;
+    setReview(found);
+    setConfirmation((current) => current ? { ...current,reviewStatus: found.status } : current);
+    return true;
+  }
+
   async function saveReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!apiOrigin || !confirmation || !canEditReview(confirmation,review) || busy || !text.trim()) return;
+    if (!apiOrigin || !confirmation || !canEditReview(confirmation,review) || busy) return;
+    if (!text.trim()) {
+      setMessage('리뷰 내용을 입력해 주세요');
+      event.currentTarget.querySelector('textarea')?.focus();
+      return;
+    }
     setBusy(true); setMessage('');
     const body = { ...(!confirmation.reviewId ? { confirmationId: confirmation.id } : {}),
       rating,text: text.trim() };
@@ -133,9 +176,12 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
       `${apiOrigin}/customer/support/reviews`;
     try {
       const response = await send(path,confirmation.reviewId ? 'PUT' : 'POST',body);
-      if (response.status === 409) { setMessage('리뷰 상태가 달라졌습니다. 다시 확인해 주세요'); return; }
-      if (response.status === 404) { setMessage('본인 구매확정 또는 리뷰를 찾을 수 없습니다'); return; }
-      if (!response.ok) { setMessage('리뷰 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요'); return; }
+      if (response.status === 409) {
+        setMessage(await showIfHidden(confirmation.reviewId) ? '숨김 처리된 리뷰라 저장하지 못했습니다' :
+          '리뷰 상태가 달라졌습니다. 주문을 다시 열어 확인해 주세요');
+        return;
+      }
+      if (!response.ok) { setMessage(reviewSaveFailure(response.status)); return; }
       const saved = await response.json() as { id: string; status: string };
       setReview((current) => ({ id: saved.id,rating,body: text.trim(),status: saved.status,
         images: current?.id === saved.id ? current.images : [] }));
@@ -164,11 +210,13 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
         method:'POST',credentials:'include',headers:{
           'content-type':file.type,'idempotency-key': key },body:file,
       });
-      if (response.status === 503) { setMessage('이미지 저장소를 사용할 수 없습니다'); return; }
-      if (response.status === 413) { setMessage('사진 크기를 5MiB 이내로 줄여 주세요'); return; }
-      if (response.status === 409) { setMessage('사진 장수 또는 중복 요청을 확인해 주세요'); return; }
-      if (response.status === 404) { setMessage('본인 리뷰를 찾을 수 없습니다'); return; }
-      if (!response.ok) { setMessage('사진 등록 결과를 확인하지 못했습니다. 같은 사진으로 다시 시도해 주세요'); return; }
+      if (!response.ok) {
+        const reason = response.status === 409 ?
+          (await response.json().catch(() => null) as { status?: string } | null)?.status : undefined;
+        setMessage(reason === 'support_conflict' && await showIfHidden(review.id) ?
+          '숨김 처리된 리뷰라 사진을 등록하지 못했습니다' : reviewImageFailure(response.status,reason));
+        return;
+      }
       const saved = await response.json() as { id: string; sizeBytes: number };
       setReview((current) => current ? { ...current,status:'PENDING',
         images: current.images?.some((image) => image.id === saved.id) ? current.images :
@@ -195,7 +243,8 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
         disabled={loading || loadFailed || busy || !apiOrigin}
         onClick={confirm}>구매확정</button>}
     {confirmation?.reviewId && !canEditReview(confirmation,review) ?
-      review?.status === 'HIDDEN' ? <p>운영자에 의해 숨김 처리된 리뷰입니다</p> :
+      review?.status === 'HIDDEN' ? <p>운영자에 의해 숨김 처리된 리뷰입니다
+        {hiddenReviewReason(review.events) ? <><br />사유: {hiddenReviewReason(review.events)}</> : null}</p> :
       reviewLoadFailed ? <button type="button" className="secondary-button"
         onClick={() => { setMessage(''); setReviewReload((value) => value + 1); }}>
         리뷰 다시 조회</button> : <p role="status">리뷰 확인 중</p> : null}
@@ -212,6 +261,7 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
       <button type="submit" className="primary-button" disabled={busy}>리뷰 저장</button>
     </form> : null}
     {apiOrigin && review && canEditReview(confirmation,review) ?
+      (review.images?.length ?? 0) >= maxPhotos ? <p>리뷰 사진 {maxPhotos}장을 모두 등록했습니다</p> :
       <form className="account-form" onSubmit={uploadReviewImage}>
         <label htmlFor={`review-image-${line.optionId}`}>리뷰 사진 추가(최대 5장, 파일당 5MiB)</label>
         <input id={`review-image-${line.optionId}`} name="review-image" type="file"

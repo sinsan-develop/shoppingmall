@@ -22,7 +22,7 @@ const overview = {
 test('monitoring view shows definitions, source links, exceptions, and filter controls', () => {
   const html = renderToStaticMarkup(createElement(AdminMonitoringView, {
     overview, from: '2026-10-06', to: '2026-10-06', sellerId: '',
-    orderStatus: '', claimStatus: '', busy: false, error: '', onFilter: () => {}, onRefresh: () => {},
+    orderStatus: '', claimStatus: '', busy: false, error: '', onFilter: () => {},
   }));
   for (const label of ['관리자 관제', '상품매출', '배송비 제외', '주문 생성', '재고 이상',
     '승인 대기', '미처리 문의', '실패 결제', '미출고', '클레임', '57,000원', '농가 A',
@@ -43,9 +43,30 @@ test('monitoring view has explicit empty and error states', () => {
       openClaims: [], failedPayments: [], unshipped: [] },
     from: '2026-10-06', to: '2026-10-06', sellerId: '', orderStatus: '', claimStatus: '',
     busy: false, error: '조회에 실패했습니다', sellerError: '판매자 선택지를 불러오지 못했습니다',
-    onFilter: () => {}, onRefresh: () => {},
+    onFilter: () => {},
   }));
   assert.match(html, /조회에 실패했습니다/);
   assert.match(html, /판매자 선택지를 불러오지 못했습니다/);
   assert.match(html, /해당 항목이 없습니다/);
+});
+
+test('refresh submits the visible form so results never use hidden older conditions', () => {
+  const html = renderToStaticMarkup(createElement(AdminMonitoringView, {
+    overview, from: '2026-10-06', to: '2026-10-07', sellerId: '',
+    orderStatus: '', claimStatus: '', busy: false, error: '', onFilter: () => {},
+  }));
+  assert.match(html, /<button[^>]*type="submit"[^>]*>새로고침<\/button>/);
+});
+
+test('results state the conditions they were queried with', () => {
+  const view = (values) => renderToStaticMarkup(createElement(AdminMonitoringView, {
+    overview, from: '2026-10-06', to: '2026-10-07', sellerId: '', orderStatus: '', claimStatus: '',
+    sellers: [{ id: 'seller-1', displayName: '농가 A' }], busy: false, error: '', onFilter: () => {}, ...values,
+  }));
+  assert.ok(view({}).includes(
+    '적용 조건: 2026-10-06 ~ 2026-10-07 · 판매자 전체 · 주문 상태 전체 · 클레임 상태 전체'));
+  assert.ok(view({ sellerId: 'seller-1', orderStatus: 'PAID', claimStatus: 'REQUESTED' }).includes(
+    '적용 조건: 2026-10-06 ~ 2026-10-07 · 판매자 농가 A · 주문 상태 PAID · 클레임 상태 REQUESTED'));
+  assert.ok(view({ sellerId: 'seller-9' }).includes('판매자 seller-9 ·'));
+  assert.equal(view({ overview: null }).includes('적용 조건'), false);
 });

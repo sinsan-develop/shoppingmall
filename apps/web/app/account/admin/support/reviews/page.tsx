@@ -172,7 +172,7 @@ export default function AdminSupportReviewsPage() {
 
   async function decide(action: 'approve' | 'hide',reason?: string) {
     if (!apiOrigin || !selected || busy) return;
-    const body = action === 'approve' ? {} : { reason };
+    const body = action === 'approve' ? { version: selected.version } : { reason };
     const path = `${apiOrigin}/admin/support/reviews/${encodeURIComponent(selected.id)}/${action}`;
     const identity = `${path}|${JSON.stringify(body)}`;
     const key = decisionKeys.current.get(identity) ?? crypto.randomUUID();

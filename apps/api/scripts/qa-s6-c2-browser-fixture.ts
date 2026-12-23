@@ -97,9 +97,9 @@ try {
     }
     await client.query('UPDATE sellers SET category_id=$1 WHERE id=$2', [y, sellerA]);
     await completeSellerPeriod(client, admin, { sellerId: sellerA,
-      from: '2026-05-01', to: '2026-05-20', reason: 'C2 혼합 완료' });
+      from: '2026-05-01', to: '2026-05-20', reason: 'C2 혼합 완료', expectedEventCount: 2 });
     await completeSellerPeriod(client, admin, { sellerId: sellerB,
-      from: '2026-05-01', to: '2026-05-20', reason: 'C2 0건 완료' });
+      from: '2026-05-01', to: '2026-05-20', reason: 'C2 0건 완료', expectedEventCount: 0 });
     await client.query('COMMIT');
     return { run, sellerA, sellerB, x, y, immutableEventsPreserved: true,
       expected: { all: 14000, x: 10000, y: 4000, empty: 0 } };

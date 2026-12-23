@@ -277,7 +277,7 @@ test('S5.2 signed seed, full support/refund flow and fail-closed reset leave zer
       const review = await createReview(pool,{ confirmationId:confirmation.id,
         customerAccountId:manifest.accountIds[0],rating:5,body:'가상 리뷰',
         idempotencyKey:randomUUID() });
-      await approveReview(pool,{ reviewId:review.id,adminAccountId:manifest.accountIds[4],
+      await approveReview(pool,{ reviewId:review.id,version:review.version,adminAccountId:manifest.accountIds[4],
         idempotencyKey:randomUUID() });
       await reportReview(pool,{ reviewId:review.id,customerAccountId:manifest.accountIds[1],
         reason:'가상 신고' });
@@ -295,7 +295,7 @@ test('S5.2 signed seed, full support/refund flow and fail-closed reset leave zer
       await replyToClaim(pool,{ claimId:claim.id,sellerId:manifest.sellerIds[0],
         actorAccountId:manifest.accountIds[2],body:'가상 답변',idempotencyKey:randomUUID() });
       await approveClaim(pool,{ claimId:claim.id,adminAccountId:manifest.accountIds[4],
-        reason:'가상 승인',idempotencyKey:randomUUID() },
+        reason:'가상 승인',version:3,idempotencyKey:randomUUID() },
       { APP_ENV:'development',PAYMENT_MODE:'mock' });
       const refund = (await pool.query(`SELECT id FROM refund_cases
         WHERE post_shipment_claim_id=$1`,[claim.id])).rows[0];

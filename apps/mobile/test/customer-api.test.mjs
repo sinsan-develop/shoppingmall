@@ -216,6 +216,25 @@ test('questions and opt-out preferences are sent to existing save endpoints', as
     ['/customer/preferences', { marketingEmail: false, marketingSms: false, push: false }],
   ]);
 });
+const home = { label: '집', recipientName: '받는 이', phone: '010-0000-1111', postalCode: '04524', line1: '가상로 1', line2: '', isDefault: true };
+test('배송지 저장 재시도는 같은 번호, 저장된 뒤나 충돌 뒤에는 새 번호를 쓴다', async t => {
+  const answers = ['drop', 200, 409, 200];
+  const { base, requests } = await serve(t, (req, res) => { const answer = answers.shift();
+    if (answer === 'drop') req.socket.destroy(); else json(res, { id: key1 }, answer); });
+  let sequence = 0; const api = client(base, { createKey: () => `request-${++sequence}` });
+  await assert.rejects(api.addAddress(home), e => e.code === 'offline');
+  await api.addAddress(home);
+  await assert.rejects(api.addAddress(home), e => e.code === 'conflict' && e.message.includes('배송지'));
+  await api.addAddress(home);
+  assert.deepEqual(requests.map(r => r.key), ['request-1', 'request-1', 'request-2', 'request-3']);
+});
+test('배송지 수정·삭제는 해당 배송지 주소로만 보낸다', async t => {
+  const { base, requests } = await serve(t, (_req, res) => json(res, { id: key1 }));
+  const api = client(base);
+  await api.updateAddress(key1, home); await api.removeAddress(key2);
+  assert.deepEqual(requests.map(r => [r.method, r.path, r.body]),
+    [['PUT', `/customer/addresses/${key1}`, home], ['DELETE', `/customer/addresses/${key2}`, undefined]]);
+});
 test('catalog pagination uses supported sort and numeric page, with array response', async t => {
   const { base, requests } = await serve(t, (_req, res) => json(res, [{ productId: key1, title: '고추' }]));
   const result = await client(base).products('고추', 2);

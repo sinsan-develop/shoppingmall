@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { quoteReservation } from '../checkout/reservation-quote.js';
 import type { ShipmentLine } from '../checkout/shipment-quote.js';
+import { checkCodeAttempts, type CodeAttempt } from './code-attempts.js';
 import { applyPromotionQuote, type AppliedPromotionQuote } from './quote.js';
 import { PromotionRepository, type CouponSelector } from './repository.js';
 import type { PromotionRule } from './rules.js';
@@ -9,6 +10,15 @@ type SelectionInput = { goodsCoupon?: CouponSelector; shippingCoupons?:
   ({ shipmentKey: string } & CouponSelector)[] };
 type CampaignState = { status: string; totalUseLimit: number; perAccountUseLimit: number;
   totalUses: number; accountUses: number };
+
+export type PromotionRefusal = 'stopped' | 'not_started' | 'ended' | 'used' | 'sold_out' | 'minimum' | 'not_eligible';
+
+/** 고객에게 이유를 알려 줄 수 있는 거절. 내부 한도 수치는 담지 않는다. */
+export class PromotionConflict extends Error {
+  constructor(readonly reason: PromotionRefusal, readonly shipmentKey: string | null, readonly minimumWon?: number) {
+    super('Promotion conflict');
+  }
+}
 
 function validSelector(value: unknown): value is CouponSelector {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -32,12 +42,30 @@ function parseSelection(value: unknown): SelectionInput {
     shippingCoupons: data.shippingCoupons as SelectionInput['shippingCoupons'] };
 }
 
+/** 견적과 주문이 같은 기준으로 코드 시도를 센다. */
+export function codeAttempts(goodsCoupon?: CouponSelector, shippingCoupons: readonly CouponSelector[] = []): CodeAttempt[] {
+  return [...(goodsCoupon?.code ? [{ code: goodsCoupon.code, kind: 'goods_discount' as const }] : []),
+    ...shippingCoupons.flatMap(({ code }) => code ? [{ code, kind: 'shipping_support' as const }] : [])];
+}
+
 function eligibleGoods(lines: readonly ShipmentLine[], rule: PromotionRule): number {
   const targets = new Set(rule.targetIds);
   return lines.reduce((sum, line) => sum + ((rule.scope === 'all' ||
     (rule.scope === 'sellers' && targets.has(line.sellerId)) ||
     (rule.scope === 'options' && targets.has(line.optionId)))
     ? line.quantity * line.unitPriceWon : 0), 0);
+}
+
+function assertEligible(lines: readonly ShipmentLine[], rule: PromotionRule, shipmentKey: string | null) {
+  const amount = eligibleGoods(lines, rule);
+  if (amount === 0) throw new PromotionConflict('not_eligible', shipmentKey);
+  if (amount < rule.minimumEligibleGoodsWon)
+    throw new PromotionConflict('minimum', shipmentKey, rule.minimumEligibleGoodsWon);
+}
+
+function assertWithinLimits(state: CampaignState, needed: number, shipmentKey: string | null) {
+  if (state.accountUses + needed > state.perAccountUseLimit) throw new PromotionConflict('used', shipmentKey);
+  if (state.totalUses + needed > state.totalUseLimit) throw new PromotionConflict('sold_out', shipmentKey);
 }
 
 export class CustomerPromotionService {
@@ -56,16 +84,18 @@ export class CustomerPromotionService {
     return result.rows[0];
   }
 
-  private async currentRule(accountId: string, selector: CouponSelector, kind: PromotionRule['kind']) {
+  private async currentRule(accountId: string, selector: CouponSelector, kind: PromotionRule['kind'],
+    shipmentKey: string | null) {
     const selected = await this.repository.resolveSelection(accountId, selector);
     if (!selected) throw new Error('Promotion unavailable');
     const version = await this.repository.getVersionById(selected.versionId);
     if (!version || version.rule.kind !== kind) throw new Error('Promotion unavailable');
     const state = await this.campaignState(selected.campaignId, accountId);
     const now = new Date();
-    if (state.status !== 'active' || version.rule.startAt > now || version.rule.endAt <= now ||
-      state.totalUses >= state.totalUseLimit || state.accountUses >= state.perAccountUseLimit)
-      throw new Error('Promotion conflict');
+    if (state.status !== 'active') throw new PromotionConflict('stopped', shipmentKey);
+    if (version.rule.startAt > now) throw new PromotionConflict('not_started', shipmentKey);
+    if (version.rule.endAt <= now) throw new PromotionConflict('ended', shipmentKey);
+    assertWithinLimits(state, 1, shipmentKey);
     return { ...selected, rule: version.rule, state };
   }
 
@@ -91,38 +121,33 @@ export class CustomerPromotionService {
     { zeroSupportShipmentKeys: string[]; message?: string }> {
     const selection = parseSelection(input);
     const base = await quoteReservation(this.pool, accountId, reservationId);
+    await checkCodeAttempts(this.pool, accountId, codeAttempts(selection.goodsCoupon, selection.shippingCoupons));
     const lines = base.shipments.flatMap((shipment) => shipment.lines);
     const goods = selection.goodsCoupon ? await this.currentRule(accountId, selection.goodsCoupon,
-      'goods_discount') : undefined;
-    if (goods && (eligibleGoods(lines, goods.rule) === 0 ||
-      eligibleGoods(lines, goods.rule) < goods.rule.minimumEligibleGoodsWon))
-      throw new Error('Promotion conflict');
+      'goods_discount', null) : undefined;
+    if (goods) assertEligible(lines, goods.rule, null);
     const supports = [];
     const selectedSupports = [];
     const seenShipmentKeys = new Set<string>();
     for (const chosen of selection.shippingCoupons ?? []) {
-      const selected = await this.currentRule(accountId, chosen, 'shipping_support');
+      const selected = await this.currentRule(accountId, chosen, 'shipping_support', chosen.shipmentKey);
       if (seenShipmentKeys.has(chosen.shipmentKey)) throw new Error('Invalid promotion selection');
       seenShipmentKeys.add(chosen.shipmentKey);
       const shipment = base.shipments.find((part) => part.key === chosen.shipmentKey);
-      if (!shipment || eligibleGoods(shipment.lines, selected.rule) === 0 ||
-          eligibleGoods(shipment.lines, selected.rule) < selected.rule.minimumEligibleGoodsWon)
-        throw new Error('Promotion conflict');
+      if (!shipment) throw new PromotionConflict('not_eligible', chosen.shipmentKey);
+      assertEligible(shipment.lines, selected.rule, chosen.shipmentKey);
       supports.push({ shipmentKey: chosen.shipmentKey, rule: selected.rule });
       selectedSupports.push({ ...selected, shipmentKey: chosen.shipmentKey });
     }
     const applied = applyPromotionQuote(base, lines, goods?.rule, supports);
-    const requestedByCampaign = new Map<string, { needed: number; state: CampaignState }>();
-    for (const selected of [...(goods && applied.discountWon > 0 ? [goods] : []),
+    const neededByCampaign = new Map<string, number>();
+    for (const selected of [...(goods && applied.discountWon > 0 ? [{ ...goods, shipmentKey: null }] : []),
       ...selectedSupports.filter((item) =>
         (applied.shipments.find((part) => part.key === item.shipmentKey)?.supportWon ?? 0) > 0)]) {
-      const current = requestedByCampaign.get(selected.campaignId) ?? { needed: 0, state: selected.state };
-      current.needed += 1;
-      requestedByCampaign.set(selected.campaignId, current);
+      const needed = (neededByCampaign.get(selected.campaignId) ?? 0) + 1;
+      neededByCampaign.set(selected.campaignId, needed);
+      assertWithinLimits(selected.state, needed, selected.shipmentKey);
     }
-    if ([...requestedByCampaign.values()].some(({ needed, state }) =>
-      state.totalUses + needed > state.totalUseLimit ||
-      state.accountUses + needed > state.perAccountUseLimit)) throw new Error('Promotion conflict');
     const zeroSupportShipmentKeys = supports.filter((item) =>
       applied.shipments.find((part) => part.key === item.shipmentKey)?.supportWon === 0)
       .map((item) => item.shipmentKey);

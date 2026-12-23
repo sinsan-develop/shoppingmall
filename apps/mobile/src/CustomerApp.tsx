@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, SafeAreaView, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import OrderSupport from './OrderSupport';
+import { koreaTime, maskedPhone } from './korean';
 import AccountRequest from './AccountRequest';
 import DeletionRequest from './DeletionRequest';
 import CatalogHome from './CatalogHome';
@@ -14,9 +15,27 @@ import { CustomerApi, CustomerApiError, type Address, type AddressInput, type Ca
   type HomeContent, type HomeTarget, type HomeEventResult } from './customer-api';
 
 const won = (amount: number) => `${amount.toLocaleString('ko-KR')}원`;
+const orderNames: Record<string, string> = { PENDING_PAYMENT: '결제 대기', PAID: '결제 완료', EXPIRED: '결제 시간 만료' };
+const fulfillmentNames: Record<string, string> = { READY: '출고 준비', PACKING: '포장 중', DELAYED: '출고 지연',
+  SHIPPED: '출고 완료', CANCELLED: '취소됨' };
+const refundNames: Record<string, string> = { REQUESTED: '요청 접수', APPROVED: '환불 승인', PROCESSING: '환불 처리 중',
+  REFUNDED: '환불 완료', REJECTED: '요청 반려', REVIEW_REQUIRED: '운영자 확인 필요' };
 const sortNames = { latest: '최신순', price_asc: '낮은 가격순', price_desc: '높은 가격순' };
 type Screen = 'home' | 'event' | 'products' | 'product' | 'login' | 'signup' | 'reset' | 'cart' | 'orders' | 'profile' | 'questions' | 'engagement';
-const initialAddress: AddressInput = { label: '', recipientName: '', phone: '', postalCode: '', line1: '', line2: '', isDefault: true };
+type AddressText = Omit<AddressInput, 'isDefault'>;
+const initialAddress: AddressText = { label: '', recipientName: '', phone: '', postalCode: '', line1: '', line2: '' };
+const addressFields = [['label', '배송지 이름', 40], ['recipientName', '받는 사람', 80], ['phone', '연락처', 20],
+  ['postalCode', '우편번호', 5], ['line1', '주소', 200], ['line2', '상세 주소', 200]] as const;
+/** 서버와 같은 기준으로 먼저 확인해 고칠 칸을 알려 준다. 최종 판단은 서버가 한다. */
+function addressProblem(input: AddressText) {
+  for (const [field, label, limit] of addressFields) {
+    const value = input[field].trim();
+    if (!value && field !== 'line2') return `'${label}' 칸을 입력해 주세요.`;
+    if (field === 'postalCode' && !/^\d{5}$/.test(value)) return '우편번호는 숫자 5자리로 입력해 주세요.';
+    if (field === 'phone' && !/^0\d{1,2}-?\d{3,4}-?\d{4}$/.test(value)) return '연락처는 010-1234-5678처럼 입력해 주세요.';
+    if (value.length > limit) return `'${label}' 칸은 ${limit}자까지 입력할 수 있습니다.`;
+  }
+}
 function Button({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress} style={[styles.button, disabled ? styles.disabled : undefined]}>
@@ -72,21 +91,25 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   const [coupons, setCoupons] = useState<HeldCoupon[]>([]);
   const [shippingChoices, setShippingChoices] = useState<Record<string, CouponSelector | undefined>>({});
   const [appliedPromotion, setAppliedPromotion] = useState<PromotionQuote>();
-  const [addresses, setAddresses] = useState<Address[]>([]);
+  const [addresses, setAddresses] = useState<Address[]>();
   const [addressId, setAddressId] = useState('');
-  const [address, setAddress] = useState<AddressInput>({ ...initialAddress });
+  const [address, setAddress] = useState<AddressText>({ ...initialAddress });
+  const [defaultChoice, setDefaultChoice] = useState<boolean>();
+  const [editingAddressId, setEditingAddressId] = useState('');
+  const [removingAddressId, setRemovingAddressId] = useState('');
   const [order, setOrder] = useState<Order>();
   const [viewedOrder, setViewedOrder] = useState<Order>();
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderCursor, setOrderCursor] = useState<string | null>(null);
   const [lookupId, setLookupId] = useState('');
-  const [preferences, setPreferences] = useState<Preferences>({ marketingEmail: false, marketingSms: false, push: false });
+  const [preferences, setPreferences] = useState<Preferences>();
   const [questionText, setQuestionText] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
   const [questionCursor, setQuestionCursor] = useState<string | null>(null);
   const [question, setQuestion] = useState<Question>();
-  const [favorites, setFavorites] = useState<Favorite[]>([]);
-  const [restocks, setRestocks] = useState<RestockSubscription[]>([]);
+  // undefined는 아직 모르는 상태다. 빈 목록과 구분해 표시한다.
+  const [favorites, setFavorites] = useState<Favorite[]>();
+  const [restocks, setRestocks] = useState<RestockSubscription[]>();
   const [refundCases, setRefundCases] = useState<RefundCase[]>([]);
   const [refundsReady, setRefundsReady] = useState(false);
   const [refundShipmentId, setRefundShipmentId] = useState('');
@@ -97,11 +120,12 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   const clearPrivate = useCallback(() => {
     authGeneration.current += 1;
     setSignedIn(false); setEmail(''); setPassword(''); setCart([]); setQuote(undefined); setReservation(undefined);
-    setPayable(undefined); setCoupon(''); setAddresses([]); setAddressId(''); setAddress({ ...initialAddress });
+    setPayable(undefined); setCoupon(''); setAddresses(undefined); setAddressId(''); setAddress({ ...initialAddress });
+    setDefaultChoice(undefined); setEditingAddressId(''); setRemovingAddressId('');
     setGoodsGrantId(''); setCoupons([]); setShippingChoices({}); setAppliedPromotion(undefined);
     setOrder(undefined); setViewedOrder(undefined); setOrders([]); setLookupId(''); setQuestions([]); setQuestionCursor(null); setQuestion(undefined); setQuestionText('');
-    setPreferences({ marketingEmail: false, marketingSms: false, push: false });
-    setFavorites([]); setRestocks([]);
+    setPreferences(undefined);
+    setFavorites(undefined); setRestocks(undefined);
     setRefundCases([]); setRefundsReady(false); setRefundShipmentId(''); setRefundQuantities({});
     setRefundReason(''); setRefundReasonCode('customer_request'); setRefundRetry(undefined);
     setScreen('login');
@@ -192,10 +216,11 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
       if (next === 'cart') await loadCart();
       if (next === 'orders') { const result = await api.orders(); setOrders(result.items); setOrderCursor(result.nextCursor); }
       if (next === 'profile') {
-        const list = await api.addresses(); setAddresses(list); setPreferences(await api.preferences());
+        setAddresses(undefined); setPreferences(undefined); setRemovingAddressId(''); if (editingAddressId) resetAddressForm();
+        await loadProfile();
       }
       if (next === 'questions') { const result = await api.questions(); setQuestion(undefined); setQuestions(result.items); setQuestionCursor(result.nextCursor); }
-      if (next === 'engagement') { setFavorites([]); setRestocks([]); await loadEngagement(); }
+      if (next === 'engagement') { setFavorites(undefined); setRestocks(undefined); await loadEngagement(); }
     });
   }
   async function chooseHome(target: HomeTarget) {
@@ -205,13 +230,59 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
     const chosen: ProductFilters = target.type === 'category' ? { categoryId: target.id } : target.type === 'seller' ? { sellerId: target.id } : {};
     setQuery(''); setFilters(chosen); setScreen('products'); await applySearch('', chosen);
   }
-  async function loadEngagement() {
-    const savedFavorites = await api.favorites();
-    const savedRestocks = await api.restockSubscriptions();
-    setFavorites(savedFavorites); setRestocks(savedRestocks);
+  /** 두 개인 자료를 함께 읽는다. 실패한 쪽만 undefined(모름)로 남기고, 조회 중 로그인이 만료되면 지운 화면을 다시 채우지 않는다. */
+  async function loadBoth<A, B>(first: Promise<A>, second: Promise<B>, apply: (first?: A, second?: B) => void) {
+    const generation = authGeneration.current;
+    const [one, two] = await Promise.allSettled([first, second]);
+    if (generation !== authGeneration.current) throw new CustomerApiError('unauthorized');
+    apply(one.status === 'fulfilled' ? one.value : undefined, two.status === 'fulfilled' ? two.value : undefined);
+    const failed = [one, two].find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+  const loadEngagement = () => loadBoth(api.favorites(), api.restockSubscriptions(),
+    (saved, waiting) => { setFavorites(saved); setRestocks(waiting); });
+  const loadProfile = () => loadBoth(api.addresses(), api.preferences(),
+    (list, saved) => { setAddresses(list); setPreferences(saved); });
+  function resetAddressForm() { setAddress({ ...initialAddress }); setDefaultChoice(undefined); setEditingAddressId(''); }
+  async function changeAddress(change: () => Promise<unknown>, done: string, onSaved: () => void) {
+    let result = done;
+    try { await change(); }
+    catch (error) {
+      if (!(error instanceof CustomerApiError && error.code === 'not_found')) throw error;
+      result = '이미 삭제된 배송지입니다.';
+    }
+    onSaved();
+    try { setAddresses(await api.addresses()); }
+    catch (error) {
+      if (error instanceof CustomerApiError && error.code === 'unauthorized') throw error;
+      setAddresses(undefined); setMessage(`${result} 목록을 새로 불러오지 못했으니 배송지·알림을 다시 눌러 주세요.`); return;
+    }
+    setMessage(result);
+  }
+  async function saveAddress() {
+    const problem = addressProblem(address);
+    if (problem) { setMessage(problem); return; }
+    const input = { ...address, isDefault: makeDefault };
+    if (editingAddressId) await changeAddress(() => api.updateAddress(editingAddressId, input), '배송지를 수정했습니다.', resetAddressForm);
+    else await changeAddress(() => api.addAddress(input), '배송지를 저장했습니다.', resetAddressForm);
+  }
+  async function changeEngagement(change: () => Promise<unknown>, done: string) {
+    await change();
+    try { await loadEngagement(); }
+    catch (error) {
+      if (error instanceof CustomerApiError && error.code === 'unauthorized') throw error;
+      setMessage('변경은 저장됐지만 결과를 확인하지 못했습니다. 다시 확인해 주세요.'); return;
+    }
+    setMessage(done);
   }
   async function openProduct(id: string) {
     setProduct(undefined); setProduct(await api.product(id)); setQuantity('1'); setScreen('product');
+    if (!signedIn) return;
+    try { await loadEngagement(); }
+    catch (error) {
+      // 상품은 공개 정보이므로 개인 상태를 확인하지 못해도 계속 보여 준다.
+      if (error instanceof CustomerApiError && error.code === 'unauthorized') { setScreen('product'); throw error; }
+    }
   }
   async function openOrder(id: string) {
     setViewedOrder(undefined); setRefundCases([]); setRefundsReady(false); setRefundShipmentId('');
@@ -224,14 +295,33 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
     setRefundsReady(false); setRefundCases([]);
     setRefundCases(await api.refunds(viewedOrder.id)); setRefundsReady(true);
   }
+  // 첫 배송지는 기본으로 권하고, 그다음부터는 고객이 켤 때만 기본을 바꾼다.
+  const makeDefault = defaultChoice ?? addresses?.length === 0;
+  const addressForm = <>
+    {addressFields.map(([field, label]) => <Field key={field} label={label} value={address[field]}
+      onChange={value => setAddress(previous => ({ ...previous, [field]: value }))} />)}
+    <View style={styles.row}><Text>기본 배송지로 설정</Text>
+      <Switch accessibilityLabel="기본 배송지로 설정" value={makeDefault} disabled={busy} onValueChange={setDefaultChoice} /></View>
+    <Button label={editingAddressId ? '수정 저장' : '배송지 저장'} disabled={busy} onPress={() => void run(saveAddress)} />
+    {editingAddressId ? <Button label="수정 취소" disabled={busy} onPress={() => { setMessage(''); resetAddressForm(); }} /> : null}
+  </>;
+  const addressName = (item: Address) => (addresses ?? []).filter(other => other.label === item.label).length > 1
+    ? `${item.label} ${item.line1}` : item.label;
+  const engagementReady = favorites !== undefined && restocks !== undefined;
+  const favorite = favorites?.some(item => item.productId === product?.productId) ?? false;
+  const activeRestocks = restocks?.filter(item => item.productId === product?.productId && item.status === 'active') ?? [];
   const refundShipment = viewedOrder?.shipments.find(item => item.id === refundShipmentId);
   const preShipment = (shipment: Order['shipments'][number]) => shipment.status === 'PAID' &&
     ['READY', 'PACKING', 'DELAYED'].includes(shipment.fulfillment?.status ?? '');
   const refundPending = refundCases.some(item => item.shipmentOrderId === refundShipmentId &&
     !['REFUNDED', 'REJECTED'].includes(item.status));
+  /** 이미 환불했거나 처리 중인 수량을 뺀, 지금 취소할 수 있는 수량. 최종 판단은 서버가 한다. */
+  const cancellable = (line: Order['shipments'][number]['lines'][number]) => Math.max(0, line.quantity - refundCases
+    .filter(item => item.shipmentOrderId === refundShipmentId && !['REQUESTED', 'REJECTED'].includes(item.status))
+    .flatMap(item => item.lines).filter(item => item.optionId === line.optionId).reduce((sum, item) => sum + item.quantity, 0));
   const validRefundQuantities = Boolean(refundShipment) && refundShipment!.lines.every(line => {
     const value = Number(refundQuantities[line.optionId] ?? '0');
-    return Number.isSafeInteger(value) && value >= 0 && value <= line.quantity;
+    return Number.isSafeInteger(value) && value >= 0 && value <= cancellable(line);
   });
   const refundLines = refundShipment?.lines.map(line => ({ optionId: line.optionId,
     quantity: Number(refundQuantities[line.optionId] ?? '0') })).filter(line => line.quantity > 0) ?? [];
@@ -248,7 +338,9 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   const canOrder = activeReservation && Date.parse(reservation.expiresAt) > Date.now() &&
     Boolean(addressId) && payable !== undefined && !order;
 
-  return <SafeAreaView style={styles.container}>
+  return <SafeAreaView style={[styles.container, { paddingTop: StatusBar.currentHeight ?? 0 }]}>
+    <StatusBar barStyle="dark-content" />
+    <KeyboardAvoidingView behavior="padding" style={styles.frame}>
     <View style={styles.header}><Text style={styles.title}>어울몰</Text>
       <Text>개발판 · 실제 결제·발송 아님</Text></View>
     <View style={styles.menu}>{(['products', 'cart', 'orders', 'questions', 'profile', 'engagement'] as Screen[]).map((next, i) =>
@@ -305,22 +397,33 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         {imageOrigin ? product.images?.map(image => <Image key={image.id} accessibilityLabel={`${product.title} 상품 사진`}
           style={styles.image} source={{ uri: `${imageOrigin}/catalog/products/${encodeURIComponent(product.productId)}/images/${encodeURIComponent(image.id)}` }} />) : null}
         <Text>{product.description}</Text><Field label="담을 수량" numeric value={quantity} onChange={setQuantity} />
-        <Button label="찜 추가" disabled={busy} onPress={() => {
+        {product.saleStopped ? <Text style={styles.message}>판매가 중지된 상품입니다. 새로 구매할 수 없습니다.</Text> : null}
+        {signedIn && !engagementReady ? busy ? <Text>찜·재입고 상태를 확인하는 중입니다.</Text> : <>
+          <Text>찜·재입고 상태를 확인하지 못했습니다.</Text>
+          <Button label="찜·재입고 상태 다시 확인" disabled={busy} onPress={() => void run(loadEngagement)} />
+        </> : <Button label={favorite ? '찜 해제' : '찜 추가'} disabled={busy} onPress={() => {
           if (!signedIn) { navigate('login'); return; }
-          void run(async () => { await api.addFavorite(product.productId); setMessage('찜에 저장했습니다.'); });
-        }} />
+          void run(() => favorite ? changeEngagement(() => api.removeFavorite(product.productId), '찜에서 제거했습니다.')
+            : changeEngagement(() => api.addFavorite(product.productId), '찜에 저장했습니다.'));
+        }} />}
+        {activeRestocks.map(item => <View key={item.id} style={styles.card}>
+          <Text>{`${item.optionName} 재입고 신청 중`}</Text>
+          <Button label={`${item.optionName} 재입고 취소`} disabled={busy} onPress={() => void run(() =>
+            changeEngagement(() => api.cancelRestock(item.id), '재입고 신청을 취소했습니다.'))} />
+        </View>)}
         {product.options.map(option => <View key={option.id} style={styles.card}>
-          <Text>{option.name} · {won(option.priceWon)} · 판매 가능 {option.sellableQuantity}개</Text>
+          <Text>{option.name} · {won(option.priceWon)} · {product.saleStopped ? '판매 중지' : `판매 가능 ${option.sellableQuantity}개`}</Text>
           <Button label={`${option.name} 담기`} disabled={busy || product.saleStopped || option.sellableQuantity < Number(quantity) ||
             !Number.isSafeInteger(Number(quantity)) || Number(quantity) < 1} onPress={() => {
             if (!signedIn) { navigate('login'); return; }
             void run(async () => { await api.setCartItem(option.id, Number(quantity)); setMessage('장바구니에 저장했습니다.'); });
           }} />
-          {option.sellableQuantity === 0 && !product.saleStopped ? <Button label={`${option.name} 재입고 신청`} disabled={busy}
+          {option.sellableQuantity === 0 && !product.saleStopped && (!signedIn || engagementReady) &&
+            !activeRestocks.some(item => item.optionName === option.name) ? <Button label={`${option.name} 재입고 신청`} disabled={busy}
             onPress={() => {
               if (!signedIn) { navigate('login'); return; }
-              void run(async () => { await api.subscribeRestock(product.productId, option.id);
-                setMessage('재입고 신청을 저장했습니다. 신청 상태는 찜·재입고에서 확인하세요. 실제 알림 수신은 미확인입니다.'); });
+              void run(() => changeEngagement(() => api.subscribeRestock(product.productId, option.id),
+                '재입고 신청을 저장했습니다. 신청 상태는 찜·재입고에서 확인하세요. 실제 알림 수신은 미확인입니다.'));
             }} /> : null}
         </View>)}
         <Field label="상품 문의" value={questionText} onChange={setQuestionText} />
@@ -419,8 +522,9 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           </View> : null}
         </> : null}
         <Text style={styles.heading}>배송지 선택</Text>
-        {addresses.length === 0 ? <Text>배송지·알림 화면에서 배송지를 먼저 저장해 주세요.</Text> : addresses.map(item =>
-          <Button key={item.id} label={`${addressId === item.id ? '선택됨 · ' : ''}${item.label} ${item.line1}`} disabled={busy || Boolean(order)} onPress={() => setAddressId(item.id)} />)}
+        {!busy && !addresses ? <Text>배송지를 불러오지 못했습니다. 장바구니를 다시 눌러 주세요.</Text> : null}
+        {addresses?.length === 0 ? <Text>배송지·알림 화면에서 배송지를 먼저 저장해 주세요.</Text> : addresses?.map(item =>
+          <Button key={item.id} label={`${addressId === item.id ? '선택됨 · ' : ''}${item.label}${item.isDefault ? ' (기본)' : ''} ${item.line1}`} disabled={busy || Boolean(order)} onPress={() => setAddressId(item.id)} />)}
         {payable !== undefined ? <Text>서버 확인 결제금액 {won(payable)}</Text> : null}
         <Button label="주문 생성" disabled={busy || !canOrder} onPress={() => void run(async () => {
           const created = await api.submitOrder({ reservationId: reservation!.id, addressId,
@@ -448,10 +552,11 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         })} /> : null}
         <Field label="본인 주문 번호" value={lookupId} onChange={setLookupId} />
         <Button label="주문·배송 조회" disabled={busy || !lookupId.trim()} onPress={() => void run(() => openOrder(lookupId.trim()))} />
-        {viewedOrder ? <View style={styles.card}><Text>주문 {viewedOrder.status} · {won(viewedOrder.payableWon)}</Text>
+        {viewedOrder ? <View style={styles.card}><Text>주문 {orderNames[viewedOrder.status] ?? viewedOrder.status} · {won(viewedOrder.payableWon)}</Text>
           {viewedOrder.shipments.map(shipment => <View key={shipment.id} style={styles.card}>
             {shipment.lines.map(line => <Text key={line.optionId}>{line.productName} {line.optionName} {line.quantity}개</Text>)}
-            <Text>출고 {shipment.fulfillment?.status ?? shipment.status}</Text>
+            <Text>출고 상태 {shipment.fulfillment ? fulfillmentNames[shipment.fulfillment.status] ?? shipment.fulfillment.status :
+              orderNames[shipment.status] ?? shipment.status}</Text>
             <Text>예상 출고일 {shipment.fulfillment?.expectedShipDate ?? '미등록'}</Text>
             <Text>{shipment.fulfillment?.carrier?.displayName ?? '택배사 미등록'} · {shipment.fulfillment?.trackingNumber ?? '운송장 미등록'}</Text>
             <Text>{shipment.fulfillment?.customerMessage ?? shipment.fulfillment?.delayedReason ?? ''}</Text>
@@ -466,10 +571,12 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
             <Text>요청 접수는 환불 완료가 아닙니다. 출고 여부와 실제 결제금액은 서버·담당자가 확인합니다.</Text>
             <Button label="환불 내역 새로고침" disabled={busy} onPress={() => void run(refreshRefunds)} />
             {refundShipment ? <View style={styles.card}>
-              {refundShipment.lines.map(line => <Field key={line.optionId} label={`${line.optionName} 취소 수량`} numeric
+              {refundShipment.lines.map(line => <View key={line.optionId}>
+                <Text>{line.productName} {line.optionName} 취소 가능 {cancellable(line)}개</Text>
+                <Field label={`${line.productName} ${line.optionName} 취소 수량`} numeric
                 value={refundQuantities[line.optionId] ?? '0'} disabled={busy || refundPending || Boolean(refundRetry)}
-                onChange={value => setRefundQuantities(previous => ({ ...previous, [line.optionId]: value }))} />)}
-              <Text>0은 제외, 결제 수량 이내의 정수만 접수합니다.</Text>
+                onChange={value => setRefundQuantities(previous => ({ ...previous, [line.optionId]: value }))} /></View>)}
+              <Text>0은 제외, 취소 가능 수량 이내의 정수만 접수합니다.</Text>
               {(['customer_request', 'other'] as const).map((code, i) => <Button key={code}
                 label={['구매자 요청 사유', '기타 사유'][i]} disabled={busy || refundPending || Boolean(refundRetry)}
                 onPress={() => setRefundReasonCode(code)} />)}
@@ -492,61 +599,82 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
               })} />
             </View> : null}
             {refundCases.map(item => <View key={item.id} style={styles.card}>
-              <Text>환불 요청 {item.id} · {item.status}</Text><Text>{item.reason}</Text>
-              <Text>{item.status === 'REFUNDED' ? '환불 완료 · ' : item.amountFinal ? '확정 환불액 ' : '예상 환불액 '}
-                {item.amountFinal || item.estimateAvailable ? won(item.totalRefundWon) : '서버 확인 중'}</Text>
+              <Text>환불 요청 {item.id} · {refundNames[item.status] ?? item.status}</Text><Text>{item.reason}</Text>
+              <Text>{item.status === 'REJECTED' ? '반려되어 환불된 금액이 없습니다' : <>
+                {item.status === 'REFUNDED' ? '환불 완료 · ' : item.amountFinal ? '확정 환불액 ' : '예상 환불액 '}
+                {item.amountFinal || item.estimateAvailable ? won(item.totalRefundWon) : '서버 확인 중'}</>}</Text>
               {item.lines.map(line => <Text key={line.optionId}>{line.productName} {line.optionName} {line.quantity}개</Text>)}
-              {item.history.map((event, i) => <Text key={i}>{event.toStatus} · {event.createdAt}</Text>)}
+              {item.history.map((event, i) => <Text key={i}>{refundNames[event.toStatus] ?? event.toStatus} · {koreaTime(event.createdAt)}</Text>)}
             </View>)}
           </> : null}
         </View> : null}
       </> : null}
       {screen === 'engagement' ? <>
         <Text style={styles.heading}>내 찜 상품</Text>
-        {!busy && favorites.length === 0 ? <Text>찜한 상품이 없습니다.</Text> : null}
-        {favorites.map(item => <View key={item.productId} style={styles.card}>
+        {!busy && !favorites ? <Text>찜한 상품을 불러오지 못했습니다. 찜·재입고를 다시 눌러 주세요.</Text> : null}
+        {!busy && favorites?.length === 0 ? <Text>찜한 상품이 없습니다.</Text> : null}
+        {favorites?.map(item => <View key={item.productId} style={styles.card}>
           <Text>{item.title ?? '현재 비공개 상품'}</Text>
           {!item.published ? <Text>비공개 상품</Text> : item.saleStopped ? <Text>판매 중지 상품</Text> : null}
           <Button label={`${item.title ?? '현재 비공개 상품'} 상세`} disabled={busy || !item.published}
             onPress={() => void run(() => openProduct(item.productId))} />
           <Button label={`${item.title ?? '현재 비공개 상품'} 찜 제거`} disabled={busy}
-            onPress={() => void run(async () => { await api.removeFavorite(item.productId); await loadEngagement(); })} />
+            onPress={() => void run(() => changeEngagement(() => api.removeFavorite(item.productId), '찜에서 제거했습니다.'))} />
         </View>)}
         <Text style={styles.heading}>내 재입고 신청</Text>
         <Text>신청 상태를 서버에서 조회합니다. 실제 푸시·메일 수신 시험은 아닙니다.</Text>
-        {!busy && restocks.length === 0 ? <Text>재입고 신청이 없습니다.</Text> : null}
-        {restocks.map(item => <View key={item.id} style={styles.card}>
+        {!busy && !restocks ? <Text>재입고 신청을 불러오지 못했습니다. 찜·재입고를 다시 눌러 주세요.</Text> : null}
+        {!busy && restocks?.length === 0 ? <Text>재입고 신청이 없습니다.</Text> : null}
+        {restocks?.map(item => <View key={item.id} style={styles.card}>
           <Text>{item.title ?? '현재 비공개 상품'} · {item.optionName}</Text>
           <Text>{{ active: '신청 중', cancelled: '신청 취소됨', notified: '알림 처리됨 · 실제 수신 미확인' }[item.status]}</Text>
           <Text>{{ unpublished: '비공개 상품', sale_stopped: '판매 중지', missing: '현재 옵션 없음',
             available: '현재 구매 가능', sold_out: '현재 품절' }[item.optionState]}</Text>
-          {item.optionState === 'available' ? <Button label={`${item.optionName} 상품 보기`} disabled={busy}
+          {item.optionState !== 'unpublished' ? <Button label={`${item.title ?? '현재 비공개 상품'} ${item.optionName} 상품 보기`} disabled={busy}
             onPress={() => void run(() => openProduct(item.productId))} /> : null}
-          {item.status === 'active' ? <Button label={`${item.optionName} 재입고 취소`} disabled={busy}
-            onPress={() => void run(async () => { await api.cancelRestock(item.id); await loadEngagement(); })} /> : null}
+          {item.status === 'active' ? <Button label={`${item.title ?? '현재 비공개 상품'} ${item.optionName} 재입고 취소`} disabled={busy}
+            onPress={() => void run(() => changeEngagement(() => api.cancelRestock(item.id), '재입고 신청을 취소했습니다.'))} /> : null}
         </View>)}
       </> : null}
       {screen === 'profile' ? <>
-        <Text style={styles.heading}>배송지 저장</Text>
-        {(['label', 'recipientName', 'phone', 'postalCode', 'line1', 'line2'] as const).map((field, i) =>
-          <Field key={field} label={['배송지 이름', '받는 사람', '연락처', '우편번호', '주소', '상세 주소'][i]}
-            value={address[field]} onChange={value => setAddress(previous => ({ ...previous, [field]: value }))} />)}
-        <Button label="배송지 저장" disabled={busy} onPress={() => void run(async () => {
-          await api.addAddress(address); setAddresses(await api.addresses()); setAddress({ ...initialAddress }); setMessage('배송지를 저장했습니다.');
-        })} />
-        {addresses.map(item => <Text key={item.id}>{item.label} · {item.line1}</Text>)}
+        <Text style={styles.heading}>배송지</Text>
+        {!busy && !addresses ? <Text>배송지를 불러오지 못했습니다. 배송지·알림을 다시 눌러 주세요.</Text> : null}
+        {addresses?.length === 0 ? <Text>저장된 배송지가 없습니다.</Text> : null}
+        {addresses?.map(item => <View key={item.id} style={styles.card}>
+          <Text style={styles.heading}>{`${item.label}${item.isDefault ? ' · 기본' : ''}`}</Text>
+          <Text>{`${item.recipientName} · ${maskedPhone(item.phone)}`}</Text>
+          <Text>{`${item.postalCode} ${item.line1} ${item.line2}`.trim()}</Text>
+          {editingAddressId === item.id ? addressForm : removingAddressId === item.id ? <>
+            <Text>이 배송지를 삭제할까요? 이미 주문한 상품의 배송지는 바뀌지 않습니다.</Text>
+            <Button label={`${addressName(item)} 삭제 확인`} disabled={busy} onPress={() => void run(() => changeAddress(
+              () => api.removeAddress(item.id), '배송지를 삭제했습니다.', () => setRemovingAddressId('')))} />
+            <Button label={`${addressName(item)} 삭제 취소`} disabled={busy} onPress={() => setRemovingAddressId('')} />
+          </> : <>
+            <Button label={`${addressName(item)} 수정`} disabled={busy} onPress={() => {
+              const { label, recipientName, phone, postalCode, line1, line2, isDefault } = item;
+              setMessage(''); setRemovingAddressId(''); setEditingAddressId(item.id); setDefaultChoice(isDefault);
+              setAddress({ label, recipientName, phone, postalCode, line1, line2 });
+            }} />
+            <Button label={`${addressName(item)} 삭제`} disabled={busy} onPress={() => {
+              setMessage(''); if (editingAddressId) resetAddressForm(); setRemovingAddressId(item.id); }} />
+          </>}
+        </View>)}
+        {editingAddressId ? null : <><Text style={styles.heading}>새 배송지</Text>{addressForm}</>}
         <DeletionRequest api={api} busy={busy} run={run} />
         <Text style={styles.heading}>수신 동의 설정</Text>
-        {(['marketingEmail', 'marketingSms'] as const).map((field, i) => <View key={field} style={styles.row}>
+        {preferences ? (['marketingEmail', 'marketingSms'] as const).map((field, i) => <View key={field} style={styles.row}>
           <Text>{['이메일 수신 동의', '문자 수신 동의'][i]}</Text><Switch accessibilityLabel={['이메일 수신 동의', '문자 수신 동의'][i]}
-            value={preferences[field]} disabled={busy} onValueChange={value => setPreferences(previous => ({ ...previous, [field]: value }))} />
-        </View>)}
+            value={preferences[field]} disabled={busy} onValueChange={value => setPreferences({ ...preferences, [field]: value })} />
+        </View>) : busy ? null : <><Text>수신 설정을 불러오지 못했습니다. 저장된 동의는 그대로입니다.</Text>
+          <Button label="수신 설정 다시 불러오기" disabled={busy} onPress={() => void run(async () => setPreferences(await api.preferences()))} /></>}
         {notifications ? <DeviceNotificationPanel notifications={notifications} enableMock={enableMockNotifications} /> :
           <Text>기기 푸시 권한·실제 수신은 미확인입니다. 주문·내 문의에서 결과를 직접 확인하세요.</Text>}
-        <Button label="푸시 수신 동의 해제" disabled={busy || !preferences.push} onPress={() => setPreferences(previous => ({ ...previous, push: false }))} />
-        <Button label="수신 설정 저장" disabled={busy} onPress={() => void run(async () => {
-          await api.savePreferences(preferences); setPreferences(await api.preferences()); setMessage('서버 수신 설정을 저장했습니다. 실제 발송 시험은 아닙니다.');
-        })} />
+        {preferences ? <>
+          <Button label="푸시 수신 동의 해제" disabled={busy || !preferences.push} onPress={() => setPreferences({ ...preferences, push: false })} />
+          <Button label="수신 설정 저장" disabled={busy} onPress={() => void run(async () => {
+            await api.savePreferences(preferences); setMessage('서버 수신 설정을 저장했습니다. 실제 발송 시험은 아닙니다.');
+          })} />
+        </> : null}
       </> : null}
       {screen === 'questions' ? <>
         <Text style={styles.heading}>내 상품 문의</Text>
@@ -560,10 +688,11 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         </View> : null}
       </> : null}
     </ScrollView>
+    </KeyboardAvoidingView>
   </SafeAreaView>;
 }
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#faf7ef' }, header: { padding: 16 }, title: { fontSize: 26, color: '#302a20' },
+  container: { flex: 1, backgroundColor: '#faf7ef' }, frame: { flex: 1 }, header: { padding: 16 }, title: { fontSize: 26, color: '#302a20' },
   heading: { fontSize: 18, fontWeight: '600', marginVertical: 8 }, content: { padding: 16, paddingBottom: 40 },
   menu: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8 }, button: { padding: 12, margin: 4, borderRadius: 8, backgroundColor: '#5b481f', minHeight: 44 },
   buttonText: { color: '#fff', fontSize: 16 }, disabled: { opacity: 0.5 }, field: { marginVertical: 8 },

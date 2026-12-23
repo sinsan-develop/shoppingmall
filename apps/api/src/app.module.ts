@@ -5,6 +5,7 @@ import { AuthController } from './auth/controller.js';
 import { KakaoMockController } from './auth/kakao-mock-controller.js';
 import { KakaoMockService } from './auth/kakao-mock-service.js';
 import { CustomerController } from './customer/controller.js';
+import { AdminDeletionRequestController } from './customer/deletion-requests.controller.js';
 import { CatalogController } from './catalog/controller.js';
 import { ShippingController } from './shipping/controller.js';
 import { HomeAdminController, HomePublicController } from './home/controller.js';
@@ -36,6 +37,6 @@ import { AdminSettlementController, SellerSettlementController } from './settlem
   CustomerSupportConfirmationController, CustomerSupportReviewController,
   AdminSupportReviewController, PublicSupportReviewController, CustomerSupportClaimController,
   SellerSupportClaimController, AdminSupportClaimController, AdminMonitoringController,
-  AdminSettlementController, SellerSettlementController],
+  AdminSettlementController, SellerSettlementController, AdminDeletionRequestController],
   providers: [DatabaseService, KakaoMockService] })
 export class AppModule {}

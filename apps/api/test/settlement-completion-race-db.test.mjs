@@ -45,6 +45,7 @@ test('a transaction committed between completion insert and link selection stays
     } };
     const completed = await completeSellerPeriodTransaction(completionPool, adminId, {
       sellerId, from: '2026-05-01', to: '2026-05-20', reason: '오프라인 확인',
+      expectedEventCount: 1,
     });
     assert.ok(inserted);
     const report = await readSettlement(firstClient, parseSettlementQuery({
