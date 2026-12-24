@@ -6,7 +6,7 @@ import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
 import { qaNames } from '../scripts/qa-fixture.ts';
 import { createApp } from '../src/app.ts';
 import {
-  assertOrderMutationQaTarget,
+  currentMigrationCount, assertOrderMutationQaTarget,
   skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema,
 } from './order-schema-guard.mjs';
@@ -23,7 +23,7 @@ async function requirePrivateSchema(context, pool) {
   const schema = (await pool.query(`SELECT
     (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS migrations,
     to_regclass('public.refund_cases') IS NOT NULL AS refunds`)).rows[0];
-  assert.deepEqual(schema, { migrations: 20, refunds: true });
+  assert.deepEqual(schema, { migrations: currentMigrationCount(), refunds: true });
   return true;
 }
 
@@ -662,7 +662,9 @@ test('seller fulfillment HTTP scopes paid work, exposes minimum detail and persi
 
       const delayedBody = {
         targetStatus: 'DELAYED', expectedVersion: 1, reason: '가상 포장 지연',
-        customerMessage: '가상 안내: 10월 10일 출고 예정', expectedShipDate: '2026-10-10',
+        // 지난 날짜는 서버가 거부하므로 시험을 돌리는 날보다 뒤의 날짜를 쓴다.
+        customerMessage: '가상 안내: 다음 주 출고 예정',
+        expectedShipDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
       };
       assert.equal((await transition(base, shipmentId,
         { ...delayedBody, expectedVersion: 0 }, cookies.sellerA, packingKey)).status, 409);
@@ -693,8 +695,8 @@ test('seller fulfillment HTTP scopes paid work, exposes minimum detail and persi
           WHERE e.shipment_order_id=f.shipment_order_id) AS "eventCount"
         FROM shipment_fulfillments f WHERE f.shipment_order_id=$1`, [shipmentId])).rows[0];
       assert.deepEqual(current, {
-        status: 'SHIPPED', version: 4, expectedShipDate: '2026-10-10',
-        customerMessage: '가상 안내: 10월 10일 출고 예정',
+        status: 'SHIPPED', version: 4, expectedShipDate: delayedBody.expectedShipDate,
+        customerMessage: delayedBody.customerMessage,
         carrierCode: 'cj_logistics', trackingNumber: '1234ABCD', eventCount: 4,
       });
       assert.deepEqual(await fulfillmentWriteCounts(pool, shipmentId), {

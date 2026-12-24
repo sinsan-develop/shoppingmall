@@ -9,6 +9,7 @@ import { MockRefundAdapter } from '../src/refunds/mock-adapter.ts';
 import { createRefundCase, decideRefundCase, recordVerifiedRefundEvent } from
   '../src/refunds/service.ts';
 import { processVerifiedRefundEvent } from '../src/refunds/processor.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 const database = 'shoppingmall_s52_schema_v8_1007';
 const systemId = process.env.S52_SUPPORT_TEST_DB_SYSTEM_ID;
@@ -34,7 +35,7 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
       system_identifier::text AS system_id FROM pg_control_system()`)).rows[0];
     assert.deepEqual(identity, { name: database,system_id: systemId });
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations'))
-      .rows[0].n, 19);
+      .rows[0].n, currentMigrationCount());
     for (const relation of ['accounts','checkout_orders','support_claims','refund_cases'])
       assert.equal((await pool.query(`SELECT count(*)::int AS n FROM ${relation}`)).rows[0].n, 0,
         `fresh disposable DB must have no ${relation}`);
@@ -407,6 +408,10 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
           [[ids.customer,ids.admin,ids.sellerActor],ids.order,ownedClaims])).rows[0];
           assert.deepEqual(foreign, { accounts: 0,orders: 0,claims: 0,refunds: 0 },
             'never remove foreign fixture rows');
+          // 시나리오마다 빈 DB가 필요하다. 위에서 확인한 폐기 DB에서만 지울 수 없는 정산 사건을 걷어낸다.
+          await client.query('SET LOCAL session_replication_role=replica');
+          await client.query('DELETE FROM settlement_events WHERE checkout_order_id=$1', [ids.order]);
+          await client.query('SET LOCAL session_replication_role=origin');
           await client.query(`DELETE FROM audit_events
             WHERE target_type='support_claim' AND target_id=ANY($1::text[])`,
           [ownedClaims]);

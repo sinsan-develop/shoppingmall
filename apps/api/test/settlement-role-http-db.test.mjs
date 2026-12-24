@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { qaNames } from '../scripts/qa-fixture.ts';
 import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
 import { createApp } from '../src/app.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 const origin = 'http://127.0.0.1:9091';
 const password = 'test-only-password-12345';
@@ -21,7 +22,7 @@ test('actual HTTP confines settlement reads to role and seller, with admin-only 
     assert.equal(identity, process.env.S6_EVENT_TEST_DB_SYSTEM_ID);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n, 0);
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations'))
-      .rows[0].n, 28);
+      .rows[0].n, currentMigrationCount());
     const runId = process.env.S6_BROWSER_QA_RUN_ID ?? randomBytes(4).toString('hex');
     const names = qaNames(runId);
     await runQaCatalogFixture('seed', runId, process.env.DATABASE_URL, password);

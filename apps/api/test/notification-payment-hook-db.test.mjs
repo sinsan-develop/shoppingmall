@@ -9,6 +9,7 @@ import { submitPendingOrder } from '../src/orders/service.ts';
 import { MockPaymentAdapter } from '../src/payments/mock-adapter.ts';
 import { recordVerifiedPaymentEvent, startPaymentAttempt } from '../src/payments/service.ts';
 import { processVerifiedPaymentEvent } from '../src/payments/processor.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 test('only first applied approval and decline queue notices from their verified payment events', {
   skip: !process.env.S53_PAYMENT_TEST_DB_SYSTEM_ID,
@@ -23,7 +24,7 @@ test('only first applied approval and decline queue notices from their verified 
       system_identifier::text AS system_id FROM pg_control_system()`)).rows[0];
     assert.equal(identity.name, 'shoppingmall');
     assert.equal(identity.system_id, process.env.S53_PAYMENT_TEST_DB_SYSTEM_ID);
-    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`)).rows[0].n, 20);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`)).rows[0].n, currentMigrationCount());
     await runQaCatalogFixture('seed', runId, process.env.DATABASE_URL, 'test-only-password-12345');
     seeded = true;
     const names = qaNames(runId);
@@ -32,13 +33,14 @@ test('only first applied approval and decline queue notices from their verified 
     const optionId = (await pool.query(`SELECT o.id FROM product_options o
       JOIN product_revisions r ON r.id=o.revision_id WHERE r.title=$1`,
     [`qa-${runId}-고추`])).rows[0].id;
-    await pool.query(`INSERT INTO customer_cart_items(account_id,option_id,quantity)
-      VALUES ($1,$2,1)`, [buyerId, optionId]);
     addressId = (await pool.query(`INSERT INTO customer_addresses
       (account_id,label,recipient_name,phone,postal_code,line1)
       VALUES ($1,'시험','받는 분','01000000000','12345','시험 주소') RETURNING id`,
     [buyerId])).rows[0].id;
     const makeOrder = async () => {
+      // 결제가 승인되면 산 상품이 장바구니에서 빠지므로 주문마다 다시 담는다.
+      await pool.query(`INSERT INTO customer_cart_items(account_id,option_id,quantity)
+        VALUES ($1,$2,1) ON CONFLICT DO NOTHING`, [buyerId, optionId]);
       const hold = await new CheckoutReservations(pool).start(buyerId, randomUUID());
       reservations.push(hold.id);
       const order = await submitPendingOrder(pool, buyerId, { reservationId:hold.id,
@@ -83,6 +85,12 @@ test('only first applied approval and decline queue notices from their verified 
     assert.equal((await processVerifiedPaymentEvent(pool, repeated.id)).processingStatus, 'APPLIED');
     assert.equal(await count('payment_declined'), 1);
   } finally {
+    if (orders.length && (await pool.query(
+      'SELECT 1 FROM settlement_events WHERE checkout_order_id=ANY($1::uuid[]) LIMIT 1', [orders])).rowCount) {
+      // 정산 사건이 남은 주문과 그 자료는 격리 DB와 함께 폐기한다.
+      for (const list of [orders, reservations]) list.length = 0;
+      addressId = undefined; seeded = false;
+    }
     if (buyerId) await pool.query('DELETE FROM notification_jobs WHERE account_id=$1', [buyerId]);
     for (const id of orders) {
       await pool.query(`DELETE FROM shipment_fulfillment_events WHERE shipment_order_id IN

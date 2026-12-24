@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
 import { createApp } from '../src/app.ts';
+import { assertOrderMutationQaTarget } from './order-schema-guard.mjs';
 import { cleanupRefundHttpFixture, refundCookies,
   seedRefundHttpFixture } from '../test-support/refund-http-fixture.mjs';
 
@@ -22,6 +23,8 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
       context.skip('S4 refund migration 0014 not applied');
       return;
     }
+    // 환불이 남기는 정산 사건은 지울 수 없으므로 지정한 격리 DB에서만 시험한다.
+    await assertOrderMutationQaTarget(pool, process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID);
     ids = await seedRefundHttpFixture(pool);
     const cookies = refundCookies(ids);
     process.env.APP_ENV = 'development';
@@ -98,6 +101,12 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
     assert.equal((await post(decisionPath, { decision: 'approve', reason: '미출고 확인',
       preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
       lines: [{ optionId: ids.optionId, restockMode: 'none' }] }, cookies.seller)).status, 403);
+    // 앞 요청이 아직 승인되지 않아 받아 준 요청은, 앞 요청이 승인되면 잔여 수량을 넘기게 된다.
+    const rejectedRequest = await post(customerPath, { ...payload,
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reason: '잔여 수량을 넘긴 별도 요청' },
+      cookies.customer, randomUUID());
+    assert.equal(rejectedRequest.status, 201);
+    const rejectedCase = await rejectedRequest.json();
     const decisionKey = randomUUID();
     const approvedResponse = await post(decisionPath, { decision: 'approve', reason: '미출고 확인',
       preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
@@ -119,11 +128,10 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
       preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
       lines: [{ optionId: ids.optionId, restockMode: 'none' }] }, cookies.admin, decisionKey)).status, 409);
 
-    const rejectedRequest = await post(customerPath, { ...payload,
-      lines: [{ optionId: ids.optionId, quantity: 3 }], reason: '잔여 수량을 넘긴 별도 요청' },
+    const overRemaining = await post(customerPath, { ...payload,
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reason: '승인된 수량을 뺀 잔여를 넘긴 요청' },
       cookies.customer, randomUUID());
-    assert.equal(rejectedRequest.status, 201);
-    const rejectedCase = await rejectedRequest.json();
+    assert.equal(overRemaining.status, 409);
     const staleEstimate = await fetch(`${customerPath}/${rejectedCase.id}`,
       { headers: { cookie: cookies.customer } }).then((response) => response.json());
     assert.equal(staleEstimate.amountFinal, false);

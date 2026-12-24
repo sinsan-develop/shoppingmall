@@ -6,7 +6,7 @@ import { MockRefundAdapter, NoChargeRefundAdapter } from '../src/refunds/mock-ad
 import { processVerifiedRefundEvent } from '../src/refunds/processor.ts';
 import { createRefundCase, decideRefundCase, getRefundCase,
   recordVerifiedRefundEvent } from '../src/refunds/service.ts';
-import { assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
+import { currentMigrationCount, assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema } from './order-schema-guard.mjs';
 
 const fingerprint = 'a'.repeat(64);
@@ -18,7 +18,7 @@ async function requireTask7Schema(context, pool) {
   const migrations = (await pool.query(
     'SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations',
   )).rows[0].count;
-  assert.equal(migrations, 19);
+  assert.equal(migrations, currentMigrationCount());
   return true;
 }
 
@@ -650,7 +650,7 @@ test('SHIPPED fulfillment moves verified refund processing to stable review', {
       WHERE refund_case_id=$1 AND refund_event_id=$2 ORDER BY created_at,id`,
     [requested.id, event.id])).rows;
     assert.deepEqual(reviewEvents, [{ fromStatus: 'PROCESSING', toStatus: 'REVIEW_REQUIRED',
-      reason: 'Verified refund cannot be applied after shipment was marked SHIPPED' }]);
+      reason: 'Refund path does not match the current shipment state' }]);
   } finally {
     await cleanup(pool, ids);
     await pool.end();

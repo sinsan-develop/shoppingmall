@@ -11,6 +11,7 @@ import { expirePendingOrders } from '../src/orders/expiry.ts';
 import { MockPaymentAdapter, NoChargePaymentAdapter } from '../src/payments/mock-adapter.ts';
 import { recordVerifiedPaymentEvent, startPaymentAttempt } from '../src/payments/service.ts';
 import { processVerifiedPaymentEvent } from '../src/payments/processor.ts';
+import { assertOrderMutationQaTarget } from './order-schema-guard.mjs';
 
 test('one verified approval pays its shipment, reservation, coupon and stock only once', {
   skip: !process.env.DATABASE_URL,
@@ -26,6 +27,8 @@ test('one verified approval pays its shipment, reservation, coupon and stock onl
       context.skip('S4 payment migration 0013 not applied');
       return;
     }
+    // 결제가 남기는 정산 사건은 지울 수 없으므로 지정한 격리 DB에서만 시험한다.
+    await assertOrderMutationQaTarget(pool, process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID);
     await runQaCatalogFixture('seed', runId, process.env.DATABASE_URL, 'test-only-password-12345');
     seeded = true;
     const names = qaNames(runId);
@@ -209,12 +212,19 @@ test('one verified approval pays its shipment, reservation, coupon and stock onl
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM promotion_uses
       WHERE reservation_id=$1 AND status='USED'`, [zeroHold.id])).rows[0].n, 2);
   } finally {
+    if (orders.length && (await pool.query(
+      'SELECT 1 FROM settlement_events WHERE checkout_order_id=ANY($1::uuid[]) LIMIT 1', [orders])).rowCount) {
+      // 정산 사건이 남은 주문과 그 자료는 격리 DB와 함께 폐기한다.
+      for (const list of [orders, reservations, campaignIds]) list.length = 0;
+      addressId = undefined; seeded = false;
+    }
     if (buyerId && orders.length) {
       const notificationSchema = (await pool.query(`SELECT
         to_regclass('public.notification_jobs') IS NOT NULL AS ready`)).rows[0].ready;
       if (notificationSchema) {
         const owned = `account_id=$1 AND
-          ((kind='order_submitted' AND source_event_id=ANY($2::uuid[])) OR
+          ((kind='order_submitted' AND source_event_id IN
+            (SELECT e.id FROM order_status_events e WHERE e.checkout_order_id=ANY($2::uuid[]))) OR
            (kind IN ('payment_approved','payment_declined') AND source_event_id IN
              (SELECT e.id FROM payment_events e JOIN payment_attempts a
               ON a.id=e.payment_attempt_id WHERE a.checkout_order_id=ANY($2::uuid[]))))`;

@@ -6,7 +6,7 @@ import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
 import { qaNames } from '../scripts/qa-fixture.ts';
 import { createApp } from '../src/app.ts';
 import {
-  assertOrderMutationQaTarget,
+  currentMigrationCount, assertOrderMutationQaTarget,
   skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema,
 } from './order-schema-guard.mjs';
@@ -23,7 +23,7 @@ async function requirePrivateSchema(context, pool) {
   const schema = (await pool.query(`SELECT
     (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS migrations,
     to_regclass('public.refund_cases') IS NOT NULL AS refunds`)).rows[0];
-  assert.deepEqual(schema, { migrations: 20, refunds: true });
+  assert.deepEqual(schema, { migrations: currentMigrationCount(), refunds: true });
   return true;
 }
 

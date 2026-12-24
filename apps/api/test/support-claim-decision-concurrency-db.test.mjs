@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
 import { rejectClaim } from '../src/support/claims.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 const database = 'shoppingmall_s52_schema_v7_1007';
 const systemId = process.env.S52_SUPPORT_TEST_DB_SYSTEM_ID;
@@ -108,7 +109,7 @@ test('fresh 0018 PRE/POST constraints and concurrent admin decision keys',
         system_identifier::text AS system_id FROM pg_control_system()`)).rows[0];
       assert.deepEqual(identity, { name: database, system_id: systemId });
       assert.equal((await client.query(`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`))
-        .rows[0].n, 19);
+        .rows[0].n, currentMigrationCount());
       await client.query('BEGIN');
       ids.customer = (await client.query('INSERT INTO accounts DEFAULT VALUES RETURNING id')).rows[0].id;
       ids.admin = (await client.query('INSERT INTO accounts DEFAULT VALUES RETURNING id')).rows[0].id;
