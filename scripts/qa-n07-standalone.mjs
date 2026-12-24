@@ -156,7 +156,7 @@ const steps = {
       const paid = await fetch(o+'/customer/checkout/orders/${id}/payment-attempts',{method:'POST',headers:{...h,cookie,'idempotency-key':'${randomUUID()}'},body:JSON.stringify({testOutcome:'approve'})});
       if (!paid.ok) { console.error(paid.status, await paid.text()); process.exit(1); }`);
     seen.paid = orderRow(); assert.equal(seen.paid.status, 'PAID');
-    await press('주문·배송'); await press(`${id} · ${seen.paid.won.toLocaleString('ko-KR')}원`); await find(({ text }) => text.includes('출고 상태'), 'shipment'); shot('order');
+    await press('주문·배송'); await press((await find(({ label }) => label.endsWith(`· ${seen.paid.won.toLocaleString('ko-KR')}원`), 'paid order')).label); await find(({ text }) => text.includes('출고 상태'), 'shipment'); shot('order');
   },
   // 5. 앱을 완전히 끄고 다시 켜도 로그인이 유지되고, 로그아웃하면 풀린다
   async session() {
