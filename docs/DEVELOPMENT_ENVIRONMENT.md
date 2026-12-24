@@ -1,5 +1,14 @@
 # 어울몰 개발·시험 환경 (초안)
 
+## 2026-12-24 WSL 개발 서버 (현재 실행 중)
+
+- 웹 `http://172.27.253.53:9091`, API `http://172.27.253.53:9092`. 이 PC에서만 접속된다. WSL 주소가 바뀌면 웹과 앱을 다시 빌드해야 한다.
+- 소스: `/home/daon/deploy/shopping`(main `57cc290`). 컨테이너: `shoppingmall-wsl-api`, `shoppingmall-wsl-web`. 비정상 종료나 Docker 재시작 뒤 자동으로 켜진다.
+- 설정: `/home/daon/deploy/shopping-runtime/`(소유자 전용). `api.env`에 접속 정보가 있으므로 내용을 출력하지 않는다. 처음 실행할 때 쓴 `serve.sh`는 정확한 커밋·깨끗한 checkout·빈 포트를 확인하고 실행한다.
+- DB: 서버는 `shoppingmall_app` 계정으로 `local-postgres/shoppingmall`에 접속한다. 표를 읽고 쓸 수만 있다. migration은 DB 관리자 접속으로 따로 실행한다.
+- 관리자: 소유자가 자신의 터미널에서 `ssh -t WSL-server /home/daon/deploy/shopping-runtime/admin.sh create`로 만들고, 비밀번호를 잊으면 `create` 대신 `reset`을 쓴다. 이메일은 `EMAIL_TO`와 같아야 한다. 이 값은 소유자가 `set-email.sh`로 먼저 넣는다(표준 입력으로 `EMAIL_TO=` 한 줄).
+- 멈추기: `docker stop shoppingmall-wsl-web shoppingmall-wsl-api`. 다시 켜기: `docker start shoppingmall-wsl-api shoppingmall-wsl-web`.
+
 ## 2026-10-10 계정 온보딩 개발·시험 경계
 
 - 신규 가입·관리자 첫 설정·비밀번호 재설정 링크는 `AUTH_DELIVERY_MODE=disabled`가 기본이며 정식 발송 어댑터가 없으면 발급을 거부한다. `mock`은 `APP_ENV=development`, `API_HOST=127.0.0.1`, 루프백 `AUTH_LINK_ORIGIN`, 같은 프로세스의 비공개 QA 수신함을 모두 만족한 격리 시험에서만 사용한다. 이 결과는 실제 이메일·문자 수신 증거가 아니다.
