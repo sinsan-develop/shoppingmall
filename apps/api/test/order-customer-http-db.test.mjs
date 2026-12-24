@@ -6,7 +6,7 @@ import { createApp } from '../src/app.ts';
 import { AuthRepository } from '../src/auth/repository.ts';
 import { qaNames } from '../scripts/qa-fixture.ts';
 import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
-import { assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
+import { currentMigrationCount, assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema } from './order-schema-guard.mjs';
 
 const origin = 'http://127.0.0.1:9091';
@@ -19,7 +19,7 @@ async function requireTask7Schema(context, pool) {
   const migrations = (await pool.query(
     'SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations',
   )).rows[0].count;
-  assert.equal(migrations, 19);
+  assert.equal(migrations, currentMigrationCount());
   return true;
 }
 
@@ -210,6 +210,10 @@ test('customer order HTTP is owned, same-origin and idempotent without claiming 
   } finally {
     if (app) await app.close();
     if (orderId) {
+      await pool.query(`DELETE FROM notification_jobs WHERE source_event_id IN
+        (SELECT id FROM order_status_events WHERE checkout_order_id=$1 UNION ALL
+         SELECT e.id FROM shipment_fulfillment_events e JOIN shipment_orders s ON s.id=e.shipment_order_id
+         WHERE s.checkout_order_id=$1)`, [orderId]);
       await pool.query('DELETE FROM order_promotion_allocations WHERE checkout_order_id=$1', [orderId]);
       await pool.query('DELETE FROM order_status_events WHERE checkout_order_id=$1', [orderId]);
       await pool.query(`DELETE FROM shipment_fulfillment_events WHERE shipment_order_id IN

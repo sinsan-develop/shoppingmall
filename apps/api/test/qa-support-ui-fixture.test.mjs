@@ -300,7 +300,6 @@ test('S5.2 signed seed, full support/refund flow and fail-closed reset leave zer
       const refund = (await pool.query(`SELECT id FROM refund_cases
         WHERE post_shipment_claim_id=$1`,[claim.id])).rows[0];
       assert.ok(refund?.id);
-      await executeMockRefundCase(pool,refund.id);
 
       const badAudit = (await pool.query(`INSERT INTO audit_events
         (actor_account_id,active_role,action,target_type,target_id)
@@ -353,6 +352,25 @@ test('S5.2 signed seed, full support/refund flow and fail-closed reset leave zer
       initialSetting);
       await assert.rejects(lstat(supportUiUploadRoot(runId)),
         (error) => error?.code === 'ENOENT');
+
+      // 환불을 실행하면 지울 수 없는 정산 사건이 남으므로, 초기화는 아무것도 지우지 않고 거부해야 한다.
+      manifest = await runSupportUiFixture('seed',runId,databaseUrl,password,undefined,systemId);
+      const refunded = await createClaim(pool,{ customerAccountId:manifest.accountIds[0],
+        orderId:manifest.orderId,shipmentOrderId:manifest.shipmentId,
+        optionId:manifest.optionId,kind:'RETURN',reasonCode:'damaged',
+        reason:'가상 환불 실행 클레임',quantity:1,idempotencyKey:randomUUID() });
+      await approveClaim(pool,{ claimId:refunded.id,adminAccountId:manifest.accountIds[4],
+        reason:'가상 승인',version:1,idempotencyKey:randomUUID() },
+      { APP_ENV:'development',PAYMENT_MODE:'mock' });
+      await executeMockRefundCase(pool,(await pool.query(`SELECT id FROM refund_cases
+        WHERE post_shipment_claim_id=$1`,[refunded.id])).rows[0].id);
+      const settledCounts = await publicTableCounts(pool);
+      assert.ok(settledCounts.settlement_events > 0 && settledCounts.refund_events > 0);
+      await assert.rejects(runSupportUiFixture('reset',runId,databaseUrl,password,
+        JSON.stringify(manifest),systemId),/settlement_events/);
+      assert.deepEqual(await publicTableCounts(pool),settledCounts);
+      manifest = undefined;
+      await unlink(manifestPath);
     } catch (error) { originalFailure = error; }
     finally {
       let cleanupFailure;

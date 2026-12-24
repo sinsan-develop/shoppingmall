@@ -7,7 +7,7 @@ import { runQaPublicFixture } from '../scripts/qa-public-fixture.ts';
 import { CustomerEngagement } from '../src/customer/engagement.ts';
 import { InventoryService } from '../src/inventory/service.ts';
 import { runMockNotificationOnce } from '../src/notifications/mock.ts';
-import { assertOrderMutationQaTarget } from './order-schema-guard.mjs';
+import { currentMigrationCount, assertOrderMutationQaTarget } from './order-schema-guard.mjs';
 
 test('only approved zero-to-sellable public stock queues an active restock request once', {
   skip: !process.env.S53_RESTOCK_TEST_DB_SYSTEM_ID,
@@ -19,7 +19,7 @@ test('only approved zero-to-sellable public stock queues an active restock reque
   let subscriptionId;
   try {
     await assertOrderMutationQaTarget(pool, process.env.S53_RESTOCK_TEST_DB_SYSTEM_ID);
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n, 20);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n, currentMigrationCount());
     ({ productId } = await runQaPublicFixture('seed', runId,
       process.env.DATABASE_URL, 'test-only-password-12345'));
     seeded = true;

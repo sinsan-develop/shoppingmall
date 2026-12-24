@@ -9,7 +9,7 @@ type Line = { productId: string; optionId: string; productName: string;
   optionName: string; quantity: number; remainingQuantity: number; claimAvailableQuantity: number };
 type Summary = { id: string; productId: string; shipmentOrderId: string;
   kind: string; reasonCode: string; status: string; createdAt: string };
-type Detail = Summary & { reason: string; quantity: number;
+type Detail = Summary & { reason: string; quantity: number; goodsRefundWon: number;
   messages: { id: string; authorRole: string; body: string; createdAt: string }[];
   events: { action: string; actorRole: string; reason: string; occurredAt: string }[];
   evidence: { id: string; mimeType: string; sizeBytes: number }[] };
@@ -125,6 +125,8 @@ export function CustomerClaimsView({ items,selected,busy,message,nextCursor,onMo
       {!selected ? <p>확인할 클레임을 선택해 주세요.</p> : <>
         <p><strong>{claimStatusLabel(selected.status)}</strong> · {claimKindLabel(selected.kind)} · {selected.quantity}개</p>
         <p>사유 {claimReasonCodeLabel(selected.reasonCode)}: {selected.reason}</p>
+        {selected.goodsRefundWon > 0 ? <p>{selected.status === 'REFUNDED' ? '환불 금액' : '환불 예정 금액'}{' '}
+          {selected.goodsRefundWon.toLocaleString('ko-KR')}원</p> : null}
         <ol>{selected.messages.map((item) => <li key={item.id}>
           {claimActorRoleLabel(item.authorRole)} · {item.body} · {new Date(item.createdAt).toLocaleString('ko-KR')}
         </li>)}</ol>

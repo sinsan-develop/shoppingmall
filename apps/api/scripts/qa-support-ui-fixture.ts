@@ -416,12 +416,14 @@ async function seedFixture(client: PoolClient,runId: string,password: string): P
     VALUES ($1,'S5.2 QA','가상 고객','01000000000','12345','서울시 가상구 테스트로 1','가상 101호') RETURNING id`,
   [accountIds[0]])).rows[0].id;
   const setting = (await client.query<{ owool_seller_id: string | null;
-    updated_by: string | null; version: number; updated_at: Date }>(
-    'SELECT owool_seller_id,updated_by,version,updated_at FROM fulfillment_settings WHERE id=1 FOR UPDATE')).rows[0];
+    updated_by: string | null; version: number; updated_at: string }>(
+    `SELECT owool_seller_id,updated_by,version,
+      to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
+      FROM fulfillment_settings WHERE id=1 FOR UPDATE`)).rows[0];
   if (!setting) throw new Error('Fulfillment setting singleton is missing');
   const previousFulfillmentSetting = { owoolSellerId: setting.owool_seller_id,
     updatedBy: setting.updated_by,version: setting.version,
-    updatedAt: setting.updated_at.toISOString() };
+    updatedAt: setting.updated_at };
   const seededSetting = (await client.query<{ updated_at: Date }>(`UPDATE fulfillment_settings
     SET owool_seller_id=$1,updated_by=$2,version=version+1,
       updated_at=clock_timestamp() WHERE id=1 RETURNING updated_at`,

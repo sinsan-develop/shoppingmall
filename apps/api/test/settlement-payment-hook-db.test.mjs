@@ -9,6 +9,7 @@ import { submitPendingOrder } from '../src/orders/service.ts';
 import { MockPaymentAdapter } from '../src/payments/mock-adapter.ts';
 import { recordVerifiedPaymentEvent, startPaymentAttempt } from '../src/payments/service.ts';
 import { processVerifiedPaymentEvent } from '../src/payments/processor.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 test('real isolated DB payment records the same original seller and shipment exactly once', {
   skip: !process.env.S6_EVENT_TEST_DB_SYSTEM_ID,
@@ -21,7 +22,7 @@ test('real isolated DB payment records the same original seller and shipment exa
     assert.deepEqual(identity, { name: 'shoppingmall',
       system_id: process.env.S6_EVENT_TEST_DB_SYSTEM_ID });
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM accounts')).rows[0].n, 0);
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n, 21);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n, currentMigrationCount());
     const runId = randomBytes(4).toString('hex');
     await runQaCatalogFixture('seed', runId, process.env.DATABASE_URL, 'test-only-password-12345');
     const names = qaNames(runId);

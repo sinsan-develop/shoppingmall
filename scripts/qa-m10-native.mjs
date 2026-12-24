@@ -96,7 +96,7 @@ async function type(label, value, nth = 0) {
 }
 const enabled = async (label) => (await find(isButton(label), label)).enabled;
 const submit = '취소·환불 요청 접수';
-const choose = (id) => `발송 ${id} 취소·환불 선택`;
+const choose = (id) => `발송 묶음 ${m.shipmentIds.indexOf(id) + 1} 취소·환불 선택`;
 const [first, second] = m.shipmentIds;
 /** 화면 전체를 넘기며 보이는 글자를 모은다. */
 async function readAll() {
@@ -112,8 +112,13 @@ async function readAll() {
 async function openOrder(id) {
   await press('주문·배송');
   await find(({ text }) => text === '본인 결제 완료 주문·배송', 'orders');
-  const node = await find(({ label }) => label.startsWith(`${id} · `), id);
-  tap(node); await wait(500); await idle();
+  // 목록에는 상품명·시각·금액만 나온다. 상세의 주문 번호가 맞을 때까지 하나씩 연다.
+  await find(({ label }) => /원$/.test(label) && label.includes(' · '), 'order list');
+  for (const node of dump().filter(({ label }) => /원$/.test(label) && label.includes(' · '))) {
+    tap(node); await wait(500); await idle();
+    if (says(dump(), `주문 번호 ${id}`)) return;
+  }
+  throw new Error(`no order ${id}`);
 }
 async function signIn() {
   await press('로그인');

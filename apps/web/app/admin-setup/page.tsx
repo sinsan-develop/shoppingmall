@@ -17,7 +17,8 @@ export default function AdminSetupPage() {
       const received = new URLSearchParams(fragment.slice(1)).get('token') ?? '';
       if (fragment) window.history.replaceState(null, '', window.location.pathname + window.location.search);
       if (received) { setToken(received); setState('ready'); }
-      else setState('missing');
+      // 개발 서버는 이 코드를 두 번 실행한다. 이미 읽은 링크를 빈 주소로 덮지 않는다
+      else setState((current) => (fragment || current === 'loading' ? 'missing' : current));
     }
     readLink();
     window.addEventListener('hashchange', readLink);

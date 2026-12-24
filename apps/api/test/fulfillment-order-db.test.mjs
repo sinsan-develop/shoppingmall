@@ -185,12 +185,14 @@ async function cleanupScenario(pool, scenario) {
     const orderIds = orders.map(({ id }) => id);
     const unsafe = (await pool.query(`SELECT j.id FROM notification_jobs j
       WHERE j.account_id=$1 AND j.kind='order_submitted'
-        AND j.source_event_id=ANY($2::uuid[]) AND (j.status<>'QUEUED' OR EXISTS
+        AND j.source_event_id IN
+        (SELECT e.id FROM order_status_events e WHERE e.checkout_order_id=ANY($2::uuid[])) AND (j.status<>'QUEUED' OR EXISTS
           (SELECT 1 FROM notification_attempts a WHERE a.job_id=j.id))`,
     [scenario.buyerId, orderIds])).rows;
     assert.equal(unsafe.length, 0, 'QA order notification was already processed');
     await pool.query(`DELETE FROM notification_jobs WHERE account_id=$1
-      AND kind='order_submitted' AND source_event_id=ANY($2::uuid[])`,
+      AND kind='order_submitted' AND source_event_id IN
+        (SELECT e.id FROM order_status_events e WHERE e.checkout_order_id=ANY($2::uuid[]))`,
     [scenario.buyerId, orderIds]);
   }
   for (const { id } of orders) {

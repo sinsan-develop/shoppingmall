@@ -143,7 +143,8 @@ test('customer mock payment HTTP is owned, same-origin, idempotent and verifies 
       if (buyerId && (await pool.query(`SELECT
         to_regclass('public.notification_jobs') IS NOT NULL AS ready`)).rows[0].ready) {
         const owned = `account_id=$1 AND
-          ((kind='order_submitted' AND source_event_id=$2) OR
+          ((kind='order_submitted' AND source_event_id IN
+            (SELECT e.id FROM order_status_events e WHERE e.checkout_order_id=$2)) OR
            (kind IN ('payment_approved','payment_declined') AND source_event_id IN
              (SELECT e.id FROM payment_events e JOIN payment_attempts a
               ON a.id=e.payment_attempt_id WHERE a.checkout_order_id=$2)))`;

@@ -85,3 +85,12 @@ test('closed claims do not offer evidence upload after a decision', () => {
     assert.match(detail,/비공개 증빙 등록/,status);
   }
 });
+
+test('customer claim shows the refunded amount only when money was refunded', () => {
+  const view = (status,goodsRefundWon) => renderToStaticMarkup(createElement(CustomerClaimsView, {
+    items: [],selected: { ...claim,status,goodsRefundWon },busy: false,message: '',nextCursor: null,
+    onMore: () => {},onSelect: () => {},onUpload: () => {} }));
+  assert.match(view('REFUNDED',4500),/환불 금액 4,500원/);
+  assert.match(view('REFUND_PROCESSING',4500),/환불 예정 금액 4,500원/);
+  assert.doesNotMatch(view('REQUESTED',0),/환불 (예정 )?금액/);
+});

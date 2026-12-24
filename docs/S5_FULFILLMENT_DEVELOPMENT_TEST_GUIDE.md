@@ -1,5 +1,7 @@
 # S5.1 출고 개발 시험 안내
 
+> 이 문서는 S5.1 당시의 개발 시험 기록입니다. 현재 화면 사용법은 [고객](manuals/CUSTOMER_MANUAL.md)·[판매자](manuals/SELLER_MANUAL.md)·[관리자](manuals/ADMIN_MANUAL.md) 안내서를 보세요.
+
 ## 현재 판정
 
 - 최종 제품·QA SHA `943a8cd99307f968ca21cbeaf283f610b2e52448`에서 Windows와 WSL은 각각 전체 Node 시험 **415 total / 298 pass / 117 planned DB·환경 skip / 0 fail**이고 typecheck·lint·build·diff-check가 통과했다.

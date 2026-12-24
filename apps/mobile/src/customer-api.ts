@@ -36,6 +36,8 @@ export type Order = { id: string; status: string; payableWon: number; expiresAt:
     lines: { optionId: string; productName: string; optionName: string; quantity: number; claimAvailableQuantity: number }[];
     fulfillment?: { status: string; expectedShipDate: string | null; delayedReason: string | null;
       customerMessage: string | null; carrier: { displayName: string; code: string } | null; trackingNumber: string | null } | null }[] };
+export type OrderSummary = { id: string; status: 'PAID'; createdAt: string; payableWon: number;
+  productSummary: { productName: string; optionName: string; lineCount: number } };
 export type PaymentAttempt = { id: string; status: string; amountWon: number };
 export type CouponSelector = { grantId: string; code?: never } | { code: string; grantId?: never };
 export type HeldCoupon = { grantId: string; campaignId: string; title: string; rule: { kind: 'goods_discount' | 'shipping_support' } };
@@ -58,7 +60,7 @@ export type ClaimInput = { orderId: string; shipmentOrderId: string; optionId: s
   reason: string; quantity: number };
 export type ClaimSummary = { id: string; kind: string; status: string; shipmentOrderId: string; reasonCode: string;
   productName: string; optionName: string; createdAt: string };
-export type Claim = ClaimSummary & { reason: string; quantity: number; decisionReason: string | null;
+export type Claim = ClaimSummary & { reason: string; quantity: number; decisionReason: string | null; goodsRefundWon: number;
   messages: { id: string; authorRole: string; body: string }[]; evidence: { id: string }[];
   events: { action: string; afterStatus: string; occurredAt: string }[] };
 export type Attachment = { name: string; mimeType: string; bytes: ArrayBuffer };
@@ -247,7 +249,7 @@ export class CustomerApi {
   orders(cursor = '') {
     const params = new URLSearchParams({ status: 'PAID', limit: '20' });
     if (cursor) params.set('cursor', cursor);
-    return this.request<Page<Order>>(`/customer/checkout/orders?${params}`);
+    return this.request<Page<OrderSummary>>(`/customer/checkout/orders?${params}`);
   }
   payMock(id: string, testOutcome: 'approve' | 'decline' | 'delay') {
     return this.request<{ status: string; mockOnly: boolean }>(

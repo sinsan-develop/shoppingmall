@@ -11,7 +11,7 @@ import { processVerifiedPaymentEvent } from '../src/payments/processor.ts';
 import { recordVerifiedPaymentEvent, startPaymentAttempt } from '../src/payments/service.ts';
 import { AdminFulfillmentService, SellerFulfillmentService } from '../src/fulfillment/service.ts';
 import {
-  assertOrderMutationQaTarget,
+  currentMigrationCount, assertOrderMutationQaTarget,
   skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema,
 } from './order-schema-guard.mjs';
@@ -26,7 +26,7 @@ async function requireFreshIsolatedSchema(context, pool) {
     (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS migrations,
     to_regclass('public.payment_attempts') IS NOT NULL AS attempts,
     to_regclass('public.payment_events') IS NOT NULL AS events`)).rows[0];
-  assert.deepEqual(schema, { migrations: 20, attempts: true, events: true });
+  assert.deepEqual(schema, { migrations: currentMigrationCount(), attempts: true, events: true });
   return true;
 }
 
@@ -178,12 +178,18 @@ async function stockState(pool, optionIds) {
 
 async function cleanupScenario(pool, scenario) {
   if (!scenario) return;
+  // 정산 사건은 지울 수 없게 보호되므로, 사건이 남은 주문은 격리 DB와 함께 폐기하고 공통 설정만 되돌린다.
+  if ((await pool.query('SELECT 1 FROM settlement_events WHERE checkout_order_id=ANY($1::uuid[]) LIMIT 1',
+    [scenario.orderIds ?? []])).rowCount) {
+    scenario = { setting: scenario.setting, globalPolicy: scenario.globalPolicy };
+  }
   const orderIds = scenario.orderIds ?? [];
   if (orderIds.length) {
     if (scenario.buyerId && (await pool.query(`SELECT
       to_regclass('public.notification_jobs') IS NOT NULL AS ready`)).rows[0].ready) {
       const owned = `account_id=$1 AND
-        ((kind='order_submitted' AND source_event_id=ANY($2::uuid[])) OR
+        ((kind='order_submitted' AND source_event_id IN
+          (SELECT e.id FROM order_status_events e WHERE e.checkout_order_id=ANY($2::uuid[]))) OR
          (kind IN ('payment_approved','payment_declined') AND source_event_id IN
            (SELECT e.id FROM payment_events e JOIN payment_attempts a
             ON a.id=e.payment_attempt_id WHERE a.checkout_order_id=ANY($2::uuid[]))) OR

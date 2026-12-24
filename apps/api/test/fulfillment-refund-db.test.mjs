@@ -8,7 +8,7 @@ import { getOrderSnapshotConsistent } from '../src/orders/repository.ts';
 import { MockRefundAdapter } from '../src/refunds/mock-adapter.ts';
 import { processVerifiedRefundEvent } from '../src/refunds/processor.ts';
 import { createRefundCase, decideRefundCase, recordVerifiedRefundEvent } from '../src/refunds/service.ts';
-import { assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
+import { currentMigrationCount, assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema } from './order-schema-guard.mjs';
 
 const fingerprint = 'a'.repeat(64);
@@ -20,7 +20,7 @@ async function requireTask7Schema(context, pool) {
   const schema = (await pool.query(`SELECT
     (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS migrations,
     to_regclass('public.refund_cases') IS NOT NULL AS refunds`)).rows[0];
-  assert.deepEqual(schema, { migrations: 19, refunds: true });
+  assert.deepEqual(schema, { migrations: currentMigrationCount(), refunds: true });
   return true;
 }
 
@@ -124,6 +124,11 @@ async function prepareVerifiedRefund(pool, ids, quantity, reason) {
 
 async function cleanup(pool, ids) {
   if (!ids) return;
+  // 정산 사건은 지울 수 없게 보호되므로, 사건이 남은 주문은 격리 DB와 함께 폐기하고 공통 설정만 되돌린다.
+  if (ids.orderId && (await pool.query(
+    'SELECT 1 FROM settlement_events WHERE checkout_order_id=$1 LIMIT 1', [ids.orderId])).rowCount) {
+    ids = { setting: ids.setting, globalPolicy: ids.globalPolicy };
+  }
   if (ids.orderId) {
     await pool.query(`DELETE FROM refund_event_conflicts WHERE original_event_id IN
       (SELECT e.id FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id

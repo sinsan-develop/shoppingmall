@@ -1,3 +1,11 @@
+import { readFileSync } from 'node:fs';
+
+/** 현재 코드를 실행하는 시험은 저장소의 이전 단계를 모두 적용한 DB에서만 의미가 있다. */
+export function currentMigrationCount() {
+  const journal = new URL('../migrations/meta/_journal.json', import.meta.url);
+  return JSON.parse(readFileSync(journal, 'utf8')).entries.length;
+}
+
 /** Run S3.3 DB tests only after all additive order relations exist, before any QA seed. */
 export async function skipWithoutOrderSchema(context, pool,
   strict = process.env.S3_ORDER_SCHEMA_REQUIRED === '1') {

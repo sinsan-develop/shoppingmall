@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import * as schema from '../src/db/schema.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 const databaseName = 'shoppingmall_s6_schema_1008';
 const systemId = process.env.S6_SETTLEMENT_TEST_DB_SYSTEM_ID;
@@ -31,7 +32,7 @@ test('0020 adds immutable occurrence and seller-specific completed period relati
   const pool = await privatePool();
   try {
     const history = await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations');
-    assert.equal(history.rows[0].n, 22);
+    assert.equal(history.rows[0].n, currentMigrationCount());
     for (const table of [schema.settlementEvents, schema.sellerSettlementPeriods,
       schema.sellerSettlementPeriodEventLinks]) {
       assert.ok(table, 'Drizzle declaration required');
@@ -76,8 +77,10 @@ test('commission occurrence deduplicates and completed periods overlap only with
       [entryId],'P0001');
     await rejectsWith(client,'DELETE FROM settlement_events WHERE id=$1',[entryId],'P0001');
     const complete = `INSERT INTO seller_settlement_periods
-      (seller_id,start_date,end_date,completed_by,reason)
-      VALUES ($1,$2,$3,$4,'시험 완료')`;
+      (seller_id,start_date,end_date,completed_by,reason,
+       seller_category_id_at_completion,seller_category_name_at_completion)
+      SELECT s.id,$2,$3,$4,'시험 완료',c.id,c.name
+      FROM sellers s JOIN seller_categories c ON c.id=s.category_id WHERE s.id=$1`;
     await client.query(complete,[sellerA,'2026-05-01','2026-05-20',accountId]);
     await rejectsWith(client,complete,[sellerA,'2026-05-20','2026-05-31',accountId],'23P01');
     await client.query(complete,[sellerB,'2026-05-20','2026-05-31',accountId]);

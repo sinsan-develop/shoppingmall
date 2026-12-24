@@ -101,6 +101,8 @@ export async function seedRefundHttpFixture(pool) {
 
 export async function cleanupRefundHttpFixture(pool, ids) {
   if (!ids?.orderId) return;
+  // 정산 사건은 지울 수 없게 보호되므로, 사건이 남은 주문은 격리 DB와 함께 폐기한다.
+  if ((await pool.query('SELECT 1 FROM settlement_events WHERE checkout_order_id=$1 LIMIT 1', [ids.orderId])).rowCount) return;
   await pool.query(`DELETE FROM refund_event_conflicts WHERE original_event_id IN
     (SELECT e.id FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id
      JOIN refund_cases c ON c.id=a.refund_case_id WHERE c.checkout_order_id=$1)`, [ids.orderId]);

@@ -49,8 +49,8 @@ async function review(client: PoolClient, caseId: string, attemptId: string, eve
 
 export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   if (!uuid.test(eventId)) throw new Error('Invalid refund event');
-  const anchor = (await pool.query<{ caseId: string; shipmentId: string }>(`SELECT
-    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId"
+  const anchor = (await pool.query<{ caseId: string; shipmentId: string; orderId: string }>(`SELECT
+    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId",c.checkout_order_id AS "orderId"
     FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id
     JOIN refund_cases c ON c.id=a.refund_case_id WHERE e.id=$1`,
   [eventId])).rows[0];
@@ -58,6 +58,8 @@ export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Same order as refund decisions and claims: order first, then shipment. The reverse can deadlock.
+    await client.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [anchor.orderId]);
     const shipment = (await client.query<{ status: string }>(`SELECT status FROM shipment_orders
       WHERE id=$1 FOR UPDATE`, [anchor.shipmentId])).rows[0];
     const fulfillment = (await client.query<{

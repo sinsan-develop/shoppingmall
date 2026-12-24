@@ -6,6 +6,7 @@ import { qaNames } from '../scripts/qa-fixture.ts';
 import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
 import { CheckoutReservations } from '../src/checkout/reservation-service.ts';
 import { submitPendingOrder } from '../src/orders/service.ts';
+import { currentMigrationCount } from './order-schema-guard.mjs';
 
 test('new order queues one transactional notice in its commit but invalid and repeated submissions do not', {
   skip: !process.env.S53_ORDER_TEST_DB_SYSTEM_ID,
@@ -16,7 +17,7 @@ test('new order queues one transactional notice in its commit but invalid and re
     system_identifier::text AS system_id FROM pg_control_system()`)).rows[0];
   assert.equal(identity.name, 'shoppingmall');
   assert.equal(identity.system_id, process.env.S53_ORDER_TEST_DB_SYSTEM_ID);
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`)).rows[0].n, 20);
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`)).rows[0].n, currentMigrationCount());
   const runId = randomBytes(4).toString('hex');
   let seeded = false; let buyerId; let addressId; let reservationId; let orderId;
   try {

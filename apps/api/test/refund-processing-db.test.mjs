@@ -6,7 +6,7 @@ import { MockRefundAdapter, NoChargeRefundAdapter } from '../src/refunds/mock-ad
 import { processVerifiedRefundEvent } from '../src/refunds/processor.ts';
 import { createRefundCase, decideRefundCase, getRefundCase,
   recordVerifiedRefundEvent } from '../src/refunds/service.ts';
-import { assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
+import { currentMigrationCount, assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
   skipWithoutOrderSchema } from './order-schema-guard.mjs';
 
 const fingerprint = 'a'.repeat(64);
@@ -18,7 +18,7 @@ async function requireTask7Schema(context, pool) {
   const migrations = (await pool.query(
     'SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations',
   )).rows[0].count;
-  assert.equal(migrations, 19);
+  assert.equal(migrations, currentMigrationCount());
   return true;
 }
 
@@ -391,6 +391,51 @@ test('restock waits for the sale-stop product lock and observes its committed de
   }
 });
 
+// 관리자 결정은 주문 → 발송 묶음 순으로 잠근다. 반영이 거꾸로 잠그면 승인을 두 번 누를 때 교착으로 한쪽이 취소된다
+test('refund processing takes the order lock before the shipment like every decision does', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids; let decider; let processing;
+  try {
+    ids = await seedPaidOrder(pool);
+    const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+      actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+      lines: [{ optionId: ids.optionId, quantity: 1 }], reasonCode: 'other',
+      reason: '잠금 순서', idempotencyKey: randomUUID() });
+    const decision = await decideRefundCase(pool, { adminAccountId: ids.adminId,
+      caseId: requested.id, idempotencyKey: randomUUID(), decision: 'approve', reason: '보유 확인',
+      preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
+      lines: [{ optionId: ids.optionId, restockMode: 'on_hand_only' }] },
+    { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+    const event = await recordVerifiedRefundEvent(pool, decision.attemptId,
+      new MockRefundAdapter().verify({ providerRefundId: decision.providerRefundId,
+        orderId: ids.orderId, paymentId: ids.paymentId, amountWon: decision.totalRefundWon,
+        outcome: 'SUCCEEDED' }));
+    decider = await pool.connect();
+    await decider.query('BEGIN');
+    const pid = (await decider.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await decider.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [ids.orderId]);
+    processing = processVerifiedRefundEvent(pool, event.id);
+    processing.catch(() => {});
+    let blocked = false;
+    for (let i = 0; i < 80 && !blocked; i++) {
+      blocked = (await pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+        WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked`, [pid])).rows[0].blocked;
+      if (!blocked) await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(blocked, true, 'refund processing must wait for the order');
+    // 기다리는 동안 발송 묶음을 쥐고 있지 않아야 한다. 쥐고 있으면 여기서 55P03으로 실패한다
+    await decider.query('SELECT id FROM shipment_orders WHERE id=$1 FOR UPDATE NOWAIT', [ids.shipmentId]);
+    await decider.query('COMMIT');
+    assert.equal((await processing).processingStatus, 'APPLIED');
+  } finally {
+    if (decider) { await decider.query('ROLLBACK'); decider.release(); }
+    if (processing) await processing.catch(() => {});
+    await cleanup(pool, ids); await pool.end();
+  }
+});
+
 test('missing stock on a later line leaves every selected restoration unapplied', {
   skip: !process.env.DATABASE_URL,
 }, async () => {
@@ -605,7 +650,7 @@ test('SHIPPED fulfillment moves verified refund processing to stable review', {
       WHERE refund_case_id=$1 AND refund_event_id=$2 ORDER BY created_at,id`,
     [requested.id, event.id])).rows;
     assert.deepEqual(reviewEvents, [{ fromStatus: 'PROCESSING', toStatus: 'REVIEW_REQUIRED',
-      reason: 'Verified refund cannot be applied after shipment was marked SHIPPED' }]);
+      reason: 'Refund path does not match the current shipment state' }]);
   } finally {
     await cleanup(pool, ids);
     await pool.end();
