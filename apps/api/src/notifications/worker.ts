@@ -16,7 +16,7 @@ export type NotificationClaim = {
 
 /** Claim and attempt creation are one atomic statement, even in auto-commit mode. */
 export async function claimNextNotificationJob(client: PoolClient,
-  now: Date): Promise<NotificationClaim | null> {
+  now: Date,channel?: NotificationClaim['channel']): Promise<NotificationClaim | null> {
   if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
     throw new Error('Invalid notification claim time');
   const leaseToken = randomUUID();
@@ -24,7 +24,7 @@ export async function claimNextNotificationJob(client: PoolClient,
   const result = await client.query<Omit<NotificationClaim,'leaseToken'>>(`
     WITH due AS (
       SELECT id FROM notification_jobs
-      WHERE status='QUEUED' AND attempts_completed < 3 AND available_at <= $1
+      WHERE status='QUEUED' AND attempts_completed < 3 AND available_at <= $1${channel ? ' AND channel=$4' : ''}
       ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1
     ), claimed AS (
       UPDATE notification_jobs j SET status='PROCESSING',available_at=NULL,
@@ -42,7 +42,7 @@ export async function claimNextNotificationJob(client: PoolClient,
       claimed.source_event_id AS "sourceEventId",claimed.kind,claimed.channel,
       claimed.restock_subscription_id AS "restockSubscriptionId"
     FROM claimed JOIN attempt ON attempt.job_id=claimed.id`,
-  [now,leaseToken,leaseUntil]);
+  [now,leaseToken,leaseUntil,...(channel ? [channel] : [])]);
   return result.rows[0] ? { ...result.rows[0],leaseToken } : null;
 }
 
@@ -103,7 +103,7 @@ type RecoveryResult = { jobId:string; attemptsCompleted:number;
 
 /** Crash recovery marks the abandoned attempt and releases its lease atomically. */
 export async function recoverExpiredNotificationJob(client: PoolClient,
-  now: Date): Promise<RecoveryResult | null> {
+  now: Date,channel?: NotificationClaim['channel']): Promise<RecoveryResult | null> {
   if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
     throw new Error('Invalid notification recovery time');
   const result = await client.query<RecoveryResult>(`
@@ -112,7 +112,7 @@ export async function recoverExpiredNotificationJob(client: PoolClient,
       FROM notification_jobs j
       JOIN notification_attempts a ON a.job_id=j.id
         AND a.attempt_no=j.attempts_completed+1 AND a.status='STARTED'
-      WHERE j.status='PROCESSING' AND j.lease_until <= $1
+      WHERE j.status='PROCESSING' AND j.lease_until <= $1${channel ? ' AND j.channel=$2' : ''}
       ORDER BY j.lease_until,j.id FOR UPDATE OF j,a SKIP LOCKED LIMIT 1
     ), closed AS (
       UPDATE notification_attempts a
@@ -131,6 +131,6 @@ export async function recoverExpiredNotificationJob(client: PoolClient,
       RETURNING j.id,j.attempts_completed,j.status,j.available_at
     )
     SELECT id AS "jobId",attempts_completed AS "attemptsCompleted",
-      status,available_at AS "availableAt" FROM reset`,[now]);
+      status,available_at AS "availableAt" FROM reset`,[now,...(channel ? [channel] : [])]);
   return result.rows[0] ?? null;
 }

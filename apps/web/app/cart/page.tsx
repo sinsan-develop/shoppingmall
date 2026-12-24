@@ -1,15 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import PaidOrderHistory from './paid-order-history';
+import { couponTerms, orderRefusal, orderRefused, quoteFailure, readable, shipmentLabels,
+  type PromotionRule } from './coupon-text';
+import { pgMockEnabled, PgMockPayment } from '../../components/PgMockPayment';
+import PaidOrderHistory, { fetchPaidOrder } from './paid-order-history';
+import { newId } from '../../lib/new-id';
 
 type CartItem = { optionId: string; productId: string; title: string; optionName: string;
   quantity: number; unitPriceWon: number | null; availability: 'available' | 'unavailable' };
 type Shipment = { key: string; shippingMode: string; sellerId: string | null;
   goodsWon: number; shippingWon: number; totalWon: number; lines: { optionId: string }[] };
 type Quote = { shipments: Shipment[]; goodsWon: number; shippingWon: number; totalWon: number };
-type PromotionRule = { kind: 'goods_discount' | 'shipping_support'; amountKind: 'fixed' | 'percent';
-  amountValue: number; startAt: string; endAt: string };
 type Coupon = { grantId: string; campaignId: string; title: string; rule: PromotionRule };
 type AppliedQuote = Omit<Quote, 'shipments'> & { discountWon: number; supportWon: number; payableGoodsWon: number;
   payableShippingWon: number; payableTotalWon: number; zeroSupportShipmentKeys: string[];
@@ -19,11 +21,11 @@ type ShippingChoice = { grantId: string; code: string };
 type Reservation = { id: string; status: 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CANCELLED' | 'CONSUMED';
   expiresAt: string; endReason: string | null; lines: { optionId: string; quantity: number }[];
   quote?: Quote };
-type Address = { id: string; label: string; recipientName?: string; line1?: string };
+type Address = { id: string; label: string; recipientName?: string; line1?: string; isDefault?: boolean };
 type OrderLine = { optionId: string; productName: string; optionName: string;
   quantity: number; goodsPayableWon: number };
 type PendingOrder = { id: string; status: 'PENDING_PAYMENT' | 'EXPIRED' | 'PAID'; payableWon: number;
-  expiresAt: string; paidAt?: string | null; reservationId?: string;
+  goodsDiscountWon?: number; shippingSupportWon?: number; expiresAt: string; paidAt?: string | null; reservationId?: string;
   shipments: { id: string; key: string; payableWon: number; status?: string; lines: OrderLine[] }[] };
 type RefundCase = { id: string; checkoutOrderId: string; shipmentOrderId: string;
   requesterRole: 'customer' | 'admin'; reasonCode: string; reason: string;
@@ -50,7 +52,7 @@ type ViewProps = { items: CartItem[]; quote?: Quote; edits: Record<string, numbe
   mockOutcome?: MockOutcome; onMockOutcomeChange?: (outcome: MockOutcome) => void;
   paymentAttempt?: PaymentAttempt; refundCases?: RefundCase[]; refundBusy?: boolean;
   refundMessage?: string; onRefundRequest?: (input: RefundRequestInput) => void;
-  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode };
+  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode; pgPayment?: ReactNode };
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
@@ -72,7 +74,7 @@ export async function startRefundRequest(apiBase: string,
   const signature = JSON.stringify({ orderId, ...input });
   if (storage.getItem(refundInputKey) !== signature) storage.removeItem(refundRequestKey);
   storage.setItem(refundInputKey, signature);
-  const key = storage.getItem(refundRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(refundRequestKey) ?? newId();
   storage.setItem(refundRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders/${encodeURIComponent(orderId)}/refund-cases`, {
     method: 'POST', credentials: 'include', headers: {
@@ -96,7 +98,7 @@ export async function startMockPaymentRequest(apiBase: string,
   const signature = JSON.stringify({ orderId, testOutcome });
   if (storage.getItem(paymentInputKey) !== signature) storage.removeItem(paymentRequestKey);
   storage.setItem(paymentInputKey, signature);
-  const key = storage.getItem(paymentRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(paymentRequestKey) ?? newId();
   storage.setItem(paymentRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders/${encodeURIComponent(orderId)}/payment-attempts`, {
     method: 'POST', credentials: 'include', headers: {
@@ -113,6 +115,11 @@ export async function startMockPaymentRequest(apiBase: string,
   return attempt;
 }
 
+export function initialAddressId(addresses: Address[], current: string): string {
+  if (addresses.some(({ id }) => id === current)) return current;
+  return (addresses.find(({ isDefault }) => isDefault) ?? addresses[0])?.id ?? '';
+}
+
 export async function submitOrderRequest(apiBase: string,
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   input: { reservationId: string; addressId: string; selections: object; expectedPayableWon: number },
@@ -121,7 +128,7 @@ export async function submitOrderRequest(apiBase: string,
   const prior = storage.getItem(orderInputKey);
   if (prior && prior !== signature) storage.removeItem(orderRequestKey);
   storage.setItem(orderInputKey, signature);
-  const key = storage.getItem(orderRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(orderRequestKey) ?? newId();
   storage.setItem(orderRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders`, {
     method: 'POST', credentials: 'include', headers: {
@@ -130,8 +137,8 @@ export async function submitOrderRequest(apiBase: string,
   });
   if (response.status === 401 || response.status === 403)
     throw new Error('구매자 역할로 로그인해 주세요');
-  if (response.status === 404) throw new Error('배송지 또는 쿠폰을 다시 확인해 주세요');
-  if (response.status === 409) throw new Error('예약·가격·재고·혜택이 변경됐습니다. 견적을 다시 확인해 주세요');
+  const refusal = orderRefusal(response.status);
+  if (refusal) throw refusal;
   if (!response.ok) throw new Error('주문 결과를 확인하지 못했습니다. 같은 버튼으로 다시 확인해 주세요');
   const order = await response.json() as PendingOrder;
   storage.setItem(orderStorageKey, order.id);
@@ -162,7 +169,7 @@ type ReservationStartResult = { kind: 'conflict' } |
 export async function startReservationRequest(apiBase: string,
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   send: typeof fetch = fetch): Promise<ReservationStartResult> {
-  const key = storage.getItem(requestStorageKey) ?? crypto.randomUUID();
+  const key = storage.getItem(requestStorageKey) ?? newId();
   storage.setItem(requestStorageKey, key);
   const response = await send(`${apiBase}/customer/checkout/reservations`, {
     method: 'POST', credentials: 'include', headers: { 'idempotency-key': key },
@@ -222,7 +229,7 @@ export async function refreshRefundHistory(apiBase: string, orderId: string,
     const found = await response.json() as RefundCase[];
     if (isCurrent()) onCases(found);
   } catch (error) {
-    if (isCurrent()) onError(error instanceof Error ? error.message : '환불 내역을 불러오지 못했습니다');
+    if (isCurrent()) onError(readable(error, '연결이 끊겨 환불 내역을 불러오지 못했습니다. 내역을 새로고침해 주세요'));
   }
 }
 
@@ -231,8 +238,16 @@ const refundStatusLabel: Record<RefundCase['status'], string> = {
   REJECTED: '요청 반려', REVIEW_REQUIRED: '운영자 확인 필요',
 };
 
+/** 이미 환불했거나 처리 중인 수량을 뺀, 지금 취소할 수 있는 수량. 최종 판단은 서버가 한다. */
+function cancellableQuantity(line: OrderLine, shipmentId: string, cases: RefundCase[]) {
+  const used = cases.filter((item) => item.shipmentOrderId === shipmentId && !['REQUESTED', 'REJECTED'].includes(item.status))
+    .flatMap((item) => item.lines).filter((item) => item.optionId === line.optionId)
+    .reduce((sum, item) => sum + item.quantity, 0);
+  return Math.max(0, line.quantity - used);
+}
+
 export function CustomerRefundView({ order, cases, busy, message, onRequest, onRefresh }: {
-  order: PendingOrder; cases: RefundCase[]; busy: boolean; message: string;
+  order: PendingOrder; cases: RefundCase[] | undefined; busy: boolean; message: string;
   onRequest: (input: RefundRequestInput) => void; onRefresh: () => void;
 }) {
   function submit(event: FormEvent<HTMLFormElement>, shipment: PendingOrder['shipments'][number]) {
@@ -260,10 +275,10 @@ export function CustomerRefundView({ order, cases, busy, message, onRequest, onR
           <h3>발송 주문 {shipment.id}</h3>
           <p>결제 상품금액 {won(shipment.lines.reduce((sum, line) => sum + line.goodsPayableWon, 0))}</p>
           {shipment.lines.map((line) => <div key={line.optionId} className="refund-line-input">
-            <div><strong>{line.productName}</strong><br /><span>{line.optionName} · 결제 수량 {line.quantity}개</span></div>
+            <div><strong>{line.productName}</strong><br /><span>{line.optionName} · 결제 수량 {line.quantity}개{cases ? ` · 취소 가능 ${cancellableQuantity(line, shipment.id, cases)}개` : ''}</span></div>
             <label htmlFor={`refund-quantity-${line.optionId}`}>취소 수량</label>
             <input id={`refund-quantity-${line.optionId}`} name={`quantity-${line.optionId}`}
-              type="number" min="0" max={line.quantity} step="1" inputMode="numeric" defaultValue="0" />
+              type="number" min="0" max={cases ? cancellableQuantity(line, shipment.id, cases) : line.quantity} step="1" inputMode="numeric" defaultValue="0" />
           </div>)}
           <label htmlFor={`refund-reason-code-${shipment.id}`}>취소 사유</label>
           <select id={`refund-reason-code-${shipment.id}`} name="reasonCode" defaultValue="customer_request">
@@ -272,12 +287,14 @@ export function CustomerRefundView({ order, cases, busy, message, onRequest, onR
           </select>
           <label htmlFor={`refund-reason-${shipment.id}`}>상세 사유</label>
           <textarea id={`refund-reason-${shipment.id}`} name="reason" rows={3} maxLength={500} required />
-          <button type="submit" className="primary-button" disabled={busy}>환불 요청</button>
+          {cases ? null : <p>환불 내역을 확인한 뒤 요청할 수 있습니다.</p>}
+          <button type="submit" className="primary-button" disabled={busy || !cases ||
+            shipment.lines.every((line) => cancellableQuantity(line, shipment.id, cases) === 0)}>환불 요청</button>
         </form>)}
       </div>
       <section className="refund-card" aria-labelledby="customer-refund-history">
         <h3 id="customer-refund-history">처리 이력</h3>
-        {cases.length === 0 ? <p>접수된 환불 요청이 없습니다.</p> : <ul className="refund-case-list">
+        {!cases ? <p>환불 내역을 아직 확인하지 못했습니다.</p> : cases.length === 0 ? <p>접수된 환불 요청이 없습니다.</p> : <ul className="refund-case-list">
           {cases.map((item) => <li key={item.id}>
             <strong>{refundStatusLabel[item.status]}</strong>
             <p>{item.lines.map((line) => `${line.productName} ${line.optionName} ${line.quantity}개`).join(' · ')}</p>
@@ -298,18 +315,16 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
   reservation, nowMs, onReserve, onRelease, onRecheck, retryAvailable, children,
   addresses = [], selectedAddressId = '', onAddressChange, onSubmitOrder, pendingOrder,
   orderPayableWon, showMockPayment = false, onMockPayment, mockOutcome = 'approve',
-  onMockOutcomeChange, paymentAttempt, refundCases = [], refundBusy = false, refundMessage = '',
-  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory }: ViewProps) {
+  onMockOutcomeChange, paymentAttempt, refundCases, refundBusy = false, refundMessage = '',
+  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory, pgPayment }: ViewProps) {
   const shownRefundOrder = refundOrder ?? pendingOrder;
   const active = reservation?.status === 'ACTIVE';
   const currentPendingOrder = pendingOrder?.reservationId === reservation?.id ? pendingOrder : undefined;
   const seconds = active ? Math.max(0, Math.ceil((Date.parse(reservation.expiresAt) -
     (nowMs ?? Date.now())) / 1000)) : 0;
   const shownQuote = active ? reservation.quote : quote;
-  const optionTitles = new Map(items.map((item) => [item.optionId, item.title]));
-  const directOrdinal = new Map<string, number>((shownQuote?.shipments ?? [])
-    .filter((shipment) => shipment.shippingMode === 'seller_direct')
-    .map((shipment, index) => [shipment.key, index + 1]));
+  const labels = shipmentLabels(shownQuote?.shipments ?? [],
+    new Map(items.map((item) => [item.optionId, item.title])));
   return <main id="main-content" tabIndex={-1} className="shell cart-main">
     <a className="text-link" href="/products">상품 더 보기</a>
     <h1>장바구니</h1>
@@ -356,15 +371,10 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
         </ul>
         {shownQuote ? <section className="cart-quote" aria-label="현재 장바구니 견적">
           <h2>발송별 금액</h2>
-          <ul>{shownQuote.shipments.map((shipment) => {
-            const titles = shipment.lines.map((line) => optionTitles.get(line.optionId))
-              .filter((title): title is string => !!title).join('·');
-            const label = shipment.shippingMode === 'owool_fulfillment' ? '어울몰 모아 발송' :
-              `판매자 직접 발송 ${directOrdinal.get(shipment.key)}`;
-            return <li key={shipment.key}>
-            <strong>{label}{titles ? ` · ${titles}` : ''}</strong>
+          <ul>{shownQuote.shipments.map((shipment) => <li key={shipment.key}>
+            <strong>{labels.get(shipment.key)}</strong>
             <span>상품 {won(shipment.goodsWon)} · 배송비 {won(shipment.shippingWon)} · 소계 {won(shipment.totalWon)}</span>
-          </li>; })}</ul>
+          </li>)}</ul>
           <p>상품 {won(shownQuote.goodsWon)} + 배송비 {won(shownQuote.shippingWon)} = <strong>총 {won(shownQuote.totalWon)}</strong></p>
         </section> : <p role="status">현재 상품·재고를 확인해야 금액을 안내할 수 있습니다</p>}
         {!active && (shownQuote || retryAvailable) && onReserve ? <button type="button" className="primary-button" disabled={!!busy}
@@ -374,12 +384,16 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
     {pendingOrder && !currentPendingOrder ? <p role="status">{pendingOrder.status === 'PAID' ? '완료된 주문' : '이전 주문'} {pendingOrder.id} ·
       {pendingOrder.status === 'EXPIRED' ? '기한 만료' : pendingOrder.status === 'PAID' ? '결제 확인 완료' : '결제대기'} ·
       <a href="/account/customer">본인 주문 확인</a></p> : null}
+    {currentPendingOrder ? null : children}
     {active && onSubmitOrder ? <section className="cart-quote" aria-labelledby="pending-order-heading">
       <h2 id="pending-order-heading">결제대기 주문</h2>
       {currentPendingOrder ? <div role="status">
         <p>주문 번호 {currentPendingOrder.id} · {currentPendingOrder.status === 'EXPIRED' ? '기한 만료' :
           currentPendingOrder.status === 'PAID' ? '결제 확인 완료' : '결제대기'}</p>
         <p>서버 확정 금액 {won(currentPendingOrder.payableWon)} · 만료 시각 {new Date(currentPendingOrder.expiresAt).toLocaleString('ko-KR')}</p>
+        {currentPendingOrder.goodsDiscountWon || currentPendingOrder.shippingSupportWon ?
+          <p>{`상품 할인 ${won(currentPendingOrder.goodsDiscountWon ?? 0)} · 배송비 지원 ${
+            won(currentPendingOrder.shippingSupportWon ?? 0)}이 적용됐습니다`}</p> : null}
         <p>발송 주문 {currentPendingOrder.shipments.length}건 · {currentPendingOrder.status === 'PAID' ?
           currentPendingOrder.paidAt ?
             `결제 확인 시각 ${new Date(currentPendingOrder.paidAt).toLocaleString('ko-KR')}` :
@@ -397,13 +411,14 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
               mockOutcome === 'decline' ? '거절' : '지연'} 시험</button>
           {paymentAttempt ? <p role="status">모의 결제 시도 {paymentAttempt.status} · {won(paymentAttempt.amountWon)}</p> : null}
         </div> : null}
+        {currentPendingOrder.status === 'PENDING_PAYMENT' ? pgPayment : null}
       </div> : <>
         <label htmlFor="checkout-address">받는 분 배송지</label>
         <select id="checkout-address" value={selectedAddressId} disabled={!!busy}
           onChange={(event) => onAddressChange?.(event.currentTarget.value)}>
           <option value="">배송지를 선택해 주세요</option>
           {addresses.map((address) => <option key={address.id} value={address.id}>
-            {address.label}{address.recipientName ? ` · ${address.recipientName}` : ''}</option>)}
+            {address.label}{address.isDefault ? ' (기본)' : ''}{address.recipientName ? ` · ${address.recipientName}` : ''}</option>)}
         </select>
         {addresses.length === 0 ? <p><a href="/account/customer">배송지를 먼저 등록해 주세요</a></p> : null}
         <p>서버 재확인 예정 금액 {won(orderPayableWon ?? shownQuote?.totalWon ?? 0)}</p>
@@ -416,27 +431,28 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
     {shownRefundOrder?.status === 'PAID' && onRefundRequest && onRefundRefresh ?
       <CustomerRefundView key={shownRefundOrder.id} order={shownRefundOrder} cases={refundCases} busy={refundBusy}
         message={refundMessage} onRequest={onRefundRequest} onRefresh={onRefundRefresh} /> : null}
-    {children}
   </main>;
 }
 
-export function PromotionCheckoutView({ base, coupons, goodsGrantId, goodsCode, shippingChoices,
+export function PromotionCheckoutView({ base, labels, coupons, goodsGrantId, goodsCode, shippingChoices,
   quote, busy, onGoodsGrant, onGoodsCode, onShippingChoice, onPreview }: {
-  base: Quote; coupons: Coupon[]; goodsGrantId: string; goodsCode: string;
+  base: Quote; labels: ReadonlyMap<string, string>; coupons: Coupon[]; goodsGrantId: string; goodsCode: string;
   shippingChoices: Record<string, ShippingChoice>; quote?: AppliedQuote; busy: boolean;
   onGoodsGrant: (id: string) => void; onGoodsCode: (code: string) => void;
   onShippingChoice: (key: string, choice: ShippingChoice) => void; onPreview: () => void;
 }) {
   const goodsCoupons = coupons.filter((coupon) => coupon.rule.kind === 'goods_discount');
   const supportCoupons = coupons.filter((coupon) => coupon.rule.kind === 'shipping_support');
-  return <section className="cart-quote" aria-labelledby="promotion-quote-heading">
+  const option = ({ grantId, title, rule }: Coupon) =>
+    <option key={grantId} value={grantId}>{`${title} — ${couponTerms(rule)}`}</option>;
+  return <section className="cart-quote coupon-quote" aria-labelledby="promotion-quote-heading">
     <h2 id="promotion-quote-heading">쿠폰 적용 견적</h2>
     <p>쿠폰 선택과 코드를 함께 입력하지 않습니다. 가격·배송비와 혜택은 결제 전에 다시 확인합니다.</p>
     <label htmlFor="promotion-goods-grant">상품 할인 쿠폰</label>
     <select id="promotion-goods-grant" value={goodsGrantId} disabled={busy}
       onChange={(event) => onGoodsGrant(event.currentTarget.value)}>
       <option value="">선택하지 않음</option>
-      {goodsCoupons.map((coupon) => <option key={coupon.grantId} value={coupon.grantId}>{coupon.title}</option>)}
+      {goodsCoupons.map(option)}
     </select>
     <label htmlFor="promotion-goods-code">상품 할인 코드</label>
     <input id="promotion-goods-code" name="goodsCode" value={goodsCode} disabled={busy}
@@ -445,14 +461,13 @@ export function PromotionCheckoutView({ base, coupons, goodsGrantId, goodsCode, 
       const choice = shippingChoices[shipment.key] ?? { grantId: '', code: '' };
       const free = shipment.shippingWon === 0;
       return <fieldset key={shipment.key} className="cart-quote">
-        <legend>발송 {index + 1} · 배송비 {won(shipment.shippingWon)}</legend>
+        <legend>{labels.get(shipment.key)} · 배송비 {won(shipment.shippingWon)}</legend>
         <label htmlFor={`support-grant-${index}`}>배송비 지원 쿠폰</label>
         <select id={`support-grant-${index}`} value={choice.grantId} disabled={busy || free}
           onChange={(event) => onShippingChoice(shipment.key,
             { grantId: event.currentTarget.value, code: '' })}>
           <option value="">선택하지 않음</option>
-          {supportCoupons.map((coupon) => <option key={coupon.grantId} value={coupon.grantId}>
-            {coupon.title}</option>)}
+          {supportCoupons.map(option)}
         </select>
         <label htmlFor={`support-code-${index}`}>배송비 지원 코드</label>
         <input id={`support-code-${index}`} value={choice.code} autoComplete="off" maxLength={40}
@@ -465,8 +480,8 @@ export function PromotionCheckoutView({ base, coupons, goodsGrantId, goodsCode, 
       {busy ? '견적 확인 중' : '견적 다시 확인'}</button>
     {quote ? <div aria-live="polite">
       <h3>쿠폰 적용 예상 금액</h3>
-      <ul>{quote.shipments.map((shipment, index) => <li key={shipment.key}>
-        발송 {index + 1} · 상품 할인 {won(shipment.discountWon)} · 배송비 지원 {won(shipment.supportWon)} ·
+      <ul>{quote.shipments.map((shipment) => <li key={shipment.key}>
+        {labels.get(shipment.key)} · 상품 할인 {won(shipment.discountWon)} · 배송비 지원 {won(shipment.supportWon)} ·
         예상 소계 {won(shipment.payableTotalWon)}
       </li>)}</ul>
       <p>상품 할인 {won(quote.discountWon)} · 배송비 지원 {won(quote.supportWon)}</p>
@@ -501,7 +516,7 @@ export default function CartPage() {
   const refundOrder = selectedRefundOrder ?? pendingOrder;
   const [paymentAttempt, setPaymentAttempt] = useState<PaymentAttempt>();
   const [mockOutcome, setMockOutcome] = useState<MockOutcome>('approve');
-  const [refundCases, setRefundCases] = useState<RefundCase[]>([]);
+  const [refundCases, setRefundCases] = useState<RefundCase[]>();
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundMessage, setRefundMessage] = useState('');
   const showMockPayment = process.env.NODE_ENV !== 'production' &&
@@ -603,14 +618,14 @@ export default function CartPage() {
       setCoupons([]); setPromotionQuote(undefined); return;
     }
     const controller = new AbortController();
-    setGoodsGrantId(''); setGoodsCode(''); setShippingChoices({}); setPromotionQuote(undefined);
+    setGoodsGrantId(''); setGoodsCode(''); setShippingChoices({}); setPromotionQuote(undefined); setPromotionMessage('');
     fetch(`${apiOrigin}/customer/promotions/coupons`,
       { credentials: 'include', signal: controller.signal, cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) throw new Error('쿠폰 목록을 불러오지 못했습니다. 코드 입력은 가능합니다');
         if (!controller.signal.aborted) setCoupons(await response.json() as Coupon[]);
       }).catch((error: unknown) => {
-        if (!controller.signal.aborted) setPromotionMessage(error instanceof Error ? error.message : '쿠폰 목록을 불러오지 못했습니다');
+        if (!controller.signal.aborted) setPromotionMessage(readable(error, '쿠폰 목록을 불러오지 못했습니다. 코드 입력은 가능합니다'));
       });
     return () => controller.abort();
   }, [reservation?.id, reservation?.status]);
@@ -627,7 +642,7 @@ export default function CartPage() {
       const found = await response.json() as Address[];
       if (!controller.signal.aborted) {
         setAddresses(found);
-        setSelectedAddressId((current) => current || found[0]?.id || '');
+        setSelectedAddressId((current) => initialAddressId(found, current));
       }
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '배송지를 불러오지 못했습니다');
@@ -657,7 +672,7 @@ export default function CartPage() {
     const selection = refundSelectionGate.current!;
     selection.invalidate();
     gate.invalidate();
-    setRefundCases([]);
+    setRefundCases(undefined);
     if (refundOrder?.status !== 'PAID') {
       setRefundMessage(''); return () => { gate.invalidate(); selection.invalidate(); };
     }
@@ -678,12 +693,8 @@ export default function CartPage() {
     refundSelectionGate.current!.invalidate();
     refundRefreshGate.current!.invalidate();
     try {
-      const response = await fetch(`${apiOrigin}/customer/checkout/orders/${encodeURIComponent(id)}`,
-        { credentials: 'include', cache: 'no-store' });
-      if (!response.ok) throw new Error('본인 주문을 다시 확인해 주세요');
-      const order = await response.json() as PendingOrder;
-      if (order.status !== 'PAID' || order.id !== id) throw new Error('결제완료 주문을 다시 선택해 주세요');
-      if (refundOrder?.id !== id) setRefundCases([]);
+      const order = await fetchPaidOrder<PendingOrder>(apiOrigin, id);
+      if (refundOrder?.id !== id) setRefundCases(undefined);
       setRefundMessage(''); setSelectedRefundOrder(order);
       if (refundOrder?.id === id) await reloadRefunds(id);
     } finally { refundInteractionBusy.current = false; setRefundBusy(false); }
@@ -713,7 +724,9 @@ export default function CartPage() {
       setPendingOrder({ ...order, reservationId: reservation.id });
       setMessage('결제대기 주문이 저장됐습니다. 결제는 아직 완료되지 않았습니다');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '주문 결과를 확인하지 못했습니다');
+      // 거절이 분명할 때만 견적을 버린다. 결과를 모르면 같은 내용으로 다시 확인해야 한다
+      if (orderRefused(error)) setPromotionQuote(undefined);
+      setMessage(readable(error, '주문 결과를 확인하지 못했습니다. 같은 버튼으로 다시 확인해 주세요'));
     } finally { setBusy(''); }
   }
 
@@ -753,6 +766,13 @@ export default function CartPage() {
     } finally { refundInteractionBusy.current = false; setRefundBusy(false); }
   }
 
+  const promotionLabels = shipmentLabels(reservation?.quote?.shipments ?? [],
+    new Map(items.map((item) => [item.optionId, item.title])));
+
+  function changeCoupon(apply: () => void) {
+    apply(); setPromotionQuote(undefined); setPromotionMessage('');
+  }
+
   async function previewPromotions() {
     if (!apiOrigin || !reservation || reservation.status !== 'ACTIVE' || promotionBusy) return;
     setPromotionBusy(true); setPromotionMessage(''); setPromotionQuote(undefined);
@@ -769,12 +789,10 @@ export default function CartPage() {
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...(goodsCoupon ? { goodsCoupon } : {}), shippingCoupons }),
       });
-      if (response.status === 401 || response.status === 403) throw new Error('구매자 역할로 로그인해 주세요');
-      if (response.status === 404) throw new Error('사용할 수 없는 쿠폰입니다. 목록과 코드를 확인해 주세요');
-      if (response.status === 409) throw new Error('예약·상품·쿠폰 기간 또는 사용 한도가 바뀌었습니다. 다시 확인해 주세요');
-      if (!response.ok) throw new Error('쿠폰 견적을 확인하지 못했습니다');
+      if (!response.ok) throw new Error(quoteFailure(response.status,
+        await response.json().catch(() => undefined), promotionLabels));
       setPromotionQuote(await response.json() as AppliedQuote);
-    } catch (error) { setPromotionMessage(error instanceof Error ? error.message : '쿠폰 견적을 확인하지 못했습니다'); }
+    } catch (error) { setPromotionMessage(readable(error, '연결이 끊겨 쿠폰 견적을 확인하지 못했습니다. 다시 눌러 주세요')); }
     finally { setPromotionBusy(false); }
   }
 
@@ -853,6 +871,10 @@ export default function CartPage() {
     onSubmitOrder={() => void submitOrder()} pendingOrder={pendingOrder}
     showMockPayment={showMockPayment} onMockPayment={(outcome) => void submitMockPayment(outcome)}
     mockOutcome={mockOutcome} onMockOutcomeChange={setMockOutcome} paymentAttempt={paymentAttempt}
+    pgPayment={pgMockEnabled && pendingOrder ? <PgMockPayment key={pendingOrder.id} orderId={pendingOrder.id}
+      disabled={refundBusy || (!!busy && busy !== 'pg')} onBusy={(value) => setBusy(value ? 'pg' : '')}
+      onOrder={(order, text) => { setMessage(text); setPendingOrder((old) =>
+        (old && old.id === order.id ? { ...(order as PendingOrder), reservationId: old.reservationId } : old)); }} /> : null}
     refundCases={refundCases} refundBusy={refundBusy || !!busy} refundMessage={refundMessage}
     refundOrder={refundOrder}
     refundOrderHistory={apiOrigin ? <PaidOrderHistory apiBase={apiOrigin} disabled={refundBusy || !!busy}
@@ -867,13 +889,13 @@ export default function CartPage() {
     onSave={(id) => mutate(id, 'PUT')} onRemove={(id) => mutate(id, 'DELETE')}>
     {reservation?.status === 'ACTIVE' && reservation.quote ? <>
       {promotionMessage ? <p role="alert">{promotionMessage}</p> : null}
-      <PromotionCheckoutView base={reservation.quote} coupons={coupons} goodsGrantId={goodsGrantId}
+      <PromotionCheckoutView base={reservation.quote} labels={promotionLabels} coupons={coupons} goodsGrantId={goodsGrantId}
         goodsCode={goodsCode} shippingChoices={shippingChoices} quote={promotionQuote}
         busy={promotionBusy || !!busy}
-        onGoodsGrant={(id) => { setGoodsGrantId(id); if (id) setGoodsCode(''); setPromotionQuote(undefined); }}
-        onGoodsCode={(code) => { setGoodsCode(code); if (code) setGoodsGrantId(''); setPromotionQuote(undefined); }}
-        onShippingChoice={(key, choice) => { setShippingChoices((old) => ({ ...old, [key]: choice }));
-          setPromotionQuote(undefined); }} onPreview={() => void previewPromotions()} />
+        onGoodsGrant={(id) => changeCoupon(() => { setGoodsGrantId(id); if (id) setGoodsCode(''); })}
+        onGoodsCode={(code) => changeCoupon(() => { setGoodsCode(code); if (code) setGoodsGrantId(''); })}
+        onShippingChoice={(key, choice) => changeCoupon(() =>
+          setShippingChoices((old) => ({ ...old, [key]: choice })))} onPreview={() => void previewPromotions()} />
     </> : null}
   </CartView>;
 }

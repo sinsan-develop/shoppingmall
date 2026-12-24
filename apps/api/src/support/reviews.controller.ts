@@ -22,6 +22,14 @@ function poolOrUnavailable(database: DatabaseService): Pool {
   return pool;
 }
 
+function approvalVersion(value: unknown) {
+  const version = value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === 1 ? (value as { version?: unknown }).version : undefined;
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1)
+    throw new BadRequestException({ status: 'invalid_support' });
+  return version;
+}
+
 function parseContent(value: unknown, keys: string[]) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BadRequestException();
   const body = value as Record<string, unknown>;
@@ -228,10 +236,9 @@ export class AdminSupportReviewController {
     @Body() value: unknown) {
     requireOrigin(request);
     const { pool, accountId } = await context(this.database, request, 'admin');
-    if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        Object.keys(value).length) throw new BadRequestException({ status: 'invalid_support' });
+    const version = approvalVersion(value);
     const store = localReviewStore();
-    return handle(() => approveReview(pool, { reviewId, adminAccountId: accountId,
+    return handle(() => approveReview(pool, { reviewId, adminAccountId: accountId, version,
       idempotencyKey: requestKey(request), store,
       scan: store ? (bytes) => scanImageWithClamd(bytes, { host: '127.0.0.1',
         port: Number(process.env.CLAMD_PORT ?? 3310), timeoutMs: 15000 }) : undefined }));

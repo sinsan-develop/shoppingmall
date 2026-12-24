@@ -41,9 +41,10 @@ test('customer claim actions bind own SHIPPED line and keep evidence private', (
   assert.match(source,/credentials: 'include'/);
   assert.match(source,/async function upload\(file: File, form: HTMLFormElement\)[\s\S]*?form\.reset\(\)/);
   const page = readFileSync(new URL('../app/account/customer/page.tsx',import.meta.url),'utf8');
-  assert.match(page,/CustomerClaimLine/);
   assert.match(page,/CustomerClaimsPanel/);
-  assert.match(page,/shipment\.lines\.map/);
+  const orders = readFileSync(new URL('../app/account/customer/order-panel.tsx',import.meta.url),'utf8');
+  assert.match(orders,/<CustomerClaimLine\b/);
+  assert.match(orders,/shipment\.lines\.map/);
 });
 
 test('evidence retry keeps one key after success or uncertain response', () => {

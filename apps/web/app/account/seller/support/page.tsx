@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SellerClaimsPanel } from './claims';
+import { newId } from '../../../../lib/new-id';
 
 type Question = { id: string; productId: string; body: string; status: string;
   createdAt: string };
@@ -128,7 +129,7 @@ export default function SellerSupportPage() {
   async function reply(body: string) {
     if (!apiOrigin || !selected || busy) return;
     const identity = `${selected.id}|${body}`;
-    const key = replyKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = replyKeys.current.get(identity) ?? newId();
     replyKeys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {

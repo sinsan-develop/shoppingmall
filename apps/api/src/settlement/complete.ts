@@ -8,12 +8,15 @@ export type CompleteSellerPeriodInput = {
   from: string;
   to: string;
   reason: string;
+  // 발생 내역은 추가만 되므로 건수가 같으면 관리자가 본 내역과 같다.
+  expectedEventCount: number;
 };
 
 export async function completeSellerPeriod(client: PoolClient, adminId: string,
   input: CompleteSellerPeriodInput) {
   if (!uuid.test(adminId) || typeof input.reason !== 'string' ||
-      !input.reason.trim() || input.reason.trim().length > 500) {
+      !input.reason.trim() || input.reason.trim().length > 500 ||
+      !Number.isSafeInteger(input.expectedEventCount) || input.expectedEventCount < 0) {
     throw new Error('Invalid settlement completion');
   }
   const period = parseSettlementQuery({ from: input.from, to: input.to,
@@ -33,11 +36,12 @@ export async function completeSellerPeriod(client: PoolClient, adminId: string,
       end_date::text AS "endDate",completed_at AS "completedAt"`,
   [period.sellerId, period.from, period.to, adminId, input.reason.trim()]);
   if (result.rowCount !== 1) throw new Error('Settlement access denied');
-  await client.query(`INSERT INTO seller_settlement_period_event_links (period_id,event_id)
+  const linked = await client.query(`INSERT INTO seller_settlement_period_event_links (period_id,event_id)
     SELECT $1,event.id FROM settlement_events event
     WHERE event.seller_id=$2
       AND (event.occurred_at AT TIME ZONE 'Asia/Seoul')::date BETWEEN $3::date AND $4::date
     ORDER BY event.id`, [result.rows[0].id, period.sellerId, period.from, period.to]);
+  if (linked.rowCount !== input.expectedEventCount) throw new Error('Settlement content changed');
   return { ...result.rows[0], completedAt: result.rows[0].completedAt.toISOString() };
 }
 

@@ -118,6 +118,15 @@ export function parseClaimPageQuery(query: Record<string, unknown>, admin = fals
 
 type ClaimScope = 'customer' | 'seller' | 'admin';
 
+// Replies and evidence each append one claim event, so the event count names
+// what a reader has seen. Call this only after the claim row lock is held: a
+// subquery inside the locking SELECT could still count from an older snapshot.
+async function requireSeenClaimVersion(client: PoolClient, claimId: string, version: number) {
+  const current = (await client.query<{ n: number }>(`SELECT count(*)::int AS n
+    FROM support_claim_events WHERE claim_id=$1`, [claimId])).rows[0].n;
+  if (current !== version) throw new Error('Support conflict');
+}
+
 export async function listClaims(db: Db, scope: ClaimScope, actorAccountId: string,
   sellerId: string | undefined, page: ReturnType<typeof parseClaimPageQuery>) {
   if (!uuid.test(actorAccountId) || (scope === 'seller' && (!sellerId || !uuid.test(sellerId))))
@@ -127,12 +136,16 @@ export async function listClaims(db: Db, scope: ClaimScope, actorAccountId: stri
       WHERE grant_role.account_id=$1 AND grant_role.role='seller'
         AND grant_role.seller_id=c.seller_id)` : '$1::uuid IS NOT NULL AND $2::uuid IS NULL';
   const result = (await db.query<{ id: string; productId: string; shipmentOrderId: string;
+    productName: string; optionName: string;
     kind: string; reasonCode: string; status: string; createdAt: Date;
     cursorTime: string }>(`SELECT c.id,c.product_id AS "productId",
-    c.shipment_order_id AS "shipmentOrderId",c.kind,
+    c.shipment_order_id AS "shipmentOrderId",line.product_name AS "productName",
+    line.option_name AS "optionName",c.kind,
     c.reason_code AS "reasonCode",c.status,c.created_at AS "createdAt",
     to_char(c.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
-    FROM support_claims c WHERE ${where}
+    FROM support_claims c JOIN shipment_order_lines line
+      ON line.shipment_order_id=c.shipment_order_id AND line.option_id=c.option_id
+    WHERE ${where}
       AND ($3::text IS NULL OR c.status=$3::text)
       AND ($4::timestamptz IS NULL OR
         (c.created_at,c.id)<($4::timestamptz,$5::uuid))
@@ -142,8 +155,8 @@ export async function listClaims(db: Db, scope: ClaimScope, actorAccountId: stri
     page.limit + 1])).rows;
   const rows = result.slice(0, page.limit);
   const last = rows.at(-1);
-  return { items: rows.map(({ id, productId, shipmentOrderId, kind,
-    reasonCode, status, createdAt }) => ({ id, productId, shipmentOrderId,
+  return { items: rows.map(({ id, productId, shipmentOrderId, productName, optionName, kind,
+    reasonCode, status, createdAt }) => ({ id, productId, shipmentOrderId, productName, optionName,
     kind, reasonCode, status, createdAt })),
     nextCursor: result.length > page.limit && last ? Buffer.from(JSON.stringify({
       createdAt: last.cursorTime, id: last.id,
@@ -160,20 +173,26 @@ export async function getClaim(db: Db, scope: ClaimScope, actorAccountId: string
       WHERE grant_role.account_id=$2 AND grant_role.role='seller'
         AND grant_role.seller_id=c.seller_id)` : 'true';
   const claim = (await db.query<{ id: string; orderId: string; shipmentOrderId: string;
-    optionId: string; productId: string; customerAccountId: string; sellerId: string;
+    optionId: string; productId: string; productName: string; optionName: string;
+    customerAccountId: string; sellerId: string;
     kind: string; reasonCode: string; reason: string; quantity: number; status: string;
     policyVersionId: string | null; policyVersion: number | null;
     decisionReason: string | null; goodsRefundWon: number;
-    decidedAt: Date | null; createdAt: Date }>(`
+    decidedAt: Date | null; createdAt: Date; version: number }>(`
     SELECT c.id,c.checkout_order_id AS "orderId",
       c.shipment_order_id AS "shipmentOrderId",c.option_id AS "optionId",
-      c.product_id AS "productId",c.customer_account_id AS "customerAccountId",
+      c.product_id AS "productId",line.product_name AS "productName",
+      line.option_name AS "optionName",c.customer_account_id AS "customerAccountId",
       c.seller_id AS "sellerId",c.kind,c.reason_code AS "reasonCode",
       c.reason,c.quantity,c.status,c.policy_version_id AS "policyVersionId",
       policy.version AS "policyVersion",
       c.decision_reason AS "decisionReason",c.goods_refund_won AS "goodsRefundWon",
       c.decided_at AS "decidedAt",
-      c.created_at AS "createdAt" FROM support_claims c
+      c.created_at AS "createdAt",
+      (SELECT count(*)::int FROM support_claim_events event
+        WHERE event.claim_id=c.id) AS version FROM support_claims c
+    JOIN shipment_order_lines line
+      ON line.shipment_order_id=c.shipment_order_id AND line.option_id=c.option_id
     LEFT JOIN support_policy_versions policy ON policy.id=c.policy_version_id
     WHERE c.id=$1 AND ${where}`,
   scope === 'admin' ? [claimId] : scope === 'customer' ?
@@ -193,9 +212,9 @@ export async function getClaim(db: Db, scope: ClaimScope, actorAccountId: string
     sizeBytes: number; createdAt: Date }>(`SELECT id,mime_type AS "mimeType",
     size_bytes AS "sizeBytes",created_at AS "createdAt"
     FROM support_claim_evidence WHERE claim_id=$1 ORDER BY created_at,id`, [claimId])).rows;
-  const { customerAccountId, ...publicClaim } = claim;
+  const { customerAccountId, version, ...publicClaim } = claim;
   return { ...publicClaim,
-    ...(scope === 'admin' ? { customerAccountId } : {}),
+    ...(scope === 'admin' ? { customerAccountId, version } : {}),
     messages, events, evidence };
 }
 
@@ -335,14 +354,15 @@ export async function readClaimEvidence(db: Db, input: { claimId: string;
 }
 
 export async function rejectClaim(db: Db, input: { claimId: string;
-  adminAccountId: string; reason: string; idempotencyKey: string }) {
+  adminAccountId: string; reason: string; version: number; idempotencyKey: string }) {
   if (![input.claimId,input.adminAccountId,input.idempotencyKey]
     .every((id) => uuid.test(id)) || typeof input.reason !== 'string' ||
-    !input.reason.trim() || input.reason.trim().length > 500)
+    !input.reason.trim() || input.reason.trim().length > 500 ||
+    !Number.isInteger(input.version) || input.version < 1)
     throw new Error('Invalid support request');
   const reason = input.reason.trim();
   const fingerprint = createHash('sha256').update(JSON.stringify({
-    decision: 'reject',reason,
+    decision: 'reject',reason,version: input.version,
   })).digest('hex');
   const ownsTransaction = db instanceof Pool;
   const client = ownsTransaction ? await db.connect() : db as PoolClient;
@@ -379,6 +399,7 @@ export async function rejectClaim(db: Db, input: { claimId: string;
     }
     if (!['REQUESTED','SELLER_REPLIED'].includes(claim.status))
       throw new Error('Support conflict');
+    await requireSeenClaimVersion(client, input.claimId, input.version);
     const policy = (await client.query<{ id: string }>(`SELECT id FROM support_policy_versions
       WHERE code='POST_SHIPMENT_TRIAL' AND effective_at<=now()
       ORDER BY version DESC LIMIT 1`, [])).rows[0];
@@ -406,16 +427,17 @@ export async function rejectClaim(db: Db, input: { claimId: string;
 }
 
 export async function approveClaim(db: Db, input: { claimId: string;
-  adminAccountId: string; reason: string; idempotencyKey: string },
+  adminAccountId: string; reason: string; version: number; idempotencyKey: string },
 env: { APP_ENV?: string; PAYMENT_MODE?: string } = process.env) {
   if (![input.claimId,input.adminAccountId,input.idempotencyKey]
     .every((id) => uuid.test(id)) || typeof input.reason !== 'string' ||
-    !input.reason.trim() || input.reason.trim().length > 500)
+    !input.reason.trim() || input.reason.trim().length > 500 ||
+    !Number.isInteger(input.version) || input.version < 1)
     throw new Error('Invalid support request');
   if (resolveRefundMode(env) !== 'mock') throw new Error('Support refund unavailable');
   const reason = input.reason.trim();
   const fingerprint = createHash('sha256').update(JSON.stringify({
-    decision: 'approve',reason,
+    decision: 'approve',reason,version: input.version,
   })).digest('hex');
   const ownsTransaction = db instanceof Pool;
   const client = ownsTransaction ? await db.connect() : db as PoolClient;
@@ -482,6 +504,7 @@ env: { APP_ENV?: string; PAYMENT_MODE?: string } = process.env) {
     }
     if (!['REQUESTED','SELLER_REPLIED'].includes(claim.status))
       throw new Error('Support conflict');
+    await requireSeenClaimVersion(client, input.claimId, input.version);
     const line = (await client.query<{ quantity: number; goodsPayableWon: number }>(`
       SELECT quantity,goods_payable_won AS "goodsPayableWon"
       FROM shipment_order_lines WHERE shipment_order_id=$1 AND option_id=$2`,

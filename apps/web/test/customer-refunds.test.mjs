@@ -48,6 +48,36 @@ test('verified refund status uses the API REFUNDED contract and shows completion
   assert.match(html, /확정 환급액/);
 });
 
+test('already refunded or processing quantity lowers what can still be cancelled; a rejected request does not', () => {
+  const past = (id, status, quantity) => ({ id, checkoutOrderId: 'order-1', shipmentOrderId: 'shipment-1',
+    requesterRole: 'customer', reasonCode: 'customer_request', reason: '이전 요청', status, goodsRefundWon: 0,
+    shippingRefundWon: 0, totalRefundWon: 0, amountFinal: true, estimateAvailable: true,
+    requestedAt: '2026-10-05T00:00:00Z', decidedAt: null, completedAt: null, history: [],
+    lines: [{ optionId: 'option-1', productName: '고추', optionName: '500g', quantity, goodsRefundWon: 0 }] });
+  const render = (cases) => renderToStaticMarkup(createElement(CustomerRefundView, { order, cases,
+    busy: false, message: '', onRequest: () => {}, onRefresh: () => {} }));
+  const partly = render([past('a', 'REFUNDED', 1), past('b', 'REJECTED', 3)]);
+  assert.match(partly, /type="number"[^>]*max="2"/);
+  assert.match(partly, /취소 가능 2개/);
+  assert.match(partly, /<button type="submit"(?![^>]*disabled)/);
+  const none = render([past('a', 'REFUNDED', 1), past('b', 'PROCESSING', 2)]);
+  assert.match(none, /type="number"[^>]*max="0"/);
+  assert.match(none, /취소 가능 0개/);
+  assert.match(none, /<button type="submit"[^>]*disabled/);
+});
+
+test('until the refund history is known, the form claims no quantity and cannot be sent', () => {
+  const render = (cases) => renderToStaticMarkup(createElement(CustomerRefundView, { order, cases,
+    busy: false, message: '', onRequest() {}, onRefresh() {} }));
+  const unknown = render(undefined);
+  assert.doesNotMatch(unknown, /취소 가능|접수된 환불 요청이 없습니다/);
+  assert.match(unknown, /<button type="submit"[^>]*disabled/);
+  assert.match(unknown, /환불 내역을 확인한 뒤 요청할 수 있습니다/);
+  const known = render([]);
+  assert.match(known, /취소 가능 3개/);
+  assert.doesNotMatch(known, /<button type="submit"[^>]*disabled|확인한 뒤 요청할 수 있습니다/);
+});
+
 test('refund request keeps one idempotency key across an unknown response and clears it after confirmation', async () => {
   const values = new Map();
   const storage = { getItem: (name) => values.get(name) ?? null,

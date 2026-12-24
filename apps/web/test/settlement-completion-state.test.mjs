@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { completionCandidates, completionOverlaps, SettlementPage,
-  correctionChoices, correctionResultMessage, seoulInputToIso } from '../app/account/settlement-page.tsx';
+  completionFailureMessage, correctionChoices, correctionResultMessage, seoulInputToIso,
+  shownEventCount } from '../app/account/settlement-page.tsx';
 
+const source = readFileSync(new URL('../app/account/settlement-page.tsx', import.meta.url), 'utf8');
 const completions = [{ sellerId: 'farm-a', startDate: '2026-05-01', endDate: '2026-05-20' }];
 
 test('a completed seller period blocks only that seller when dates overlap', () => {
@@ -60,4 +63,28 @@ test('a seller with zero events remains a completion candidate in all, category 
     .map(({ id }) => id), ['farm-a', 'farm-empty']);
   assert.deepEqual(completionCandidates(sellers, { categoryId: '', sellerId: 'farm-empty' })
     .map(({ id }) => id), ['farm-empty']);
+});
+
+test('completion names how many events of that seller the admin is looking at', () => {
+  const report = { groups: [{ sellerId: 'farm-a', items: [{}, {}] }, { sellerId: 'farm-b', items: [{}] }] };
+  assert.equal(shownEventCount(report, 'farm-a'), 2);
+  assert.equal(shownEventCount(report, 'farm-empty'), 0);
+  assert.match(source, /expectedEventCount: shownEventCount\(report, sellerId\)/);
+});
+
+test('a refused completion says whether the period overlaps or the shown amounts changed', () => {
+  assert.match(completionFailureMessage(409, 'settlement_content_changed', false),
+    /내역이 달라져 완료하지 않았습니다/);
+  assert.match(completionFailureMessage(409, 'settlement_content_changed', true), /전체 분류/);
+  assert.match(completionFailureMessage(409, 'settlement_period_overlap', false), /이미 완료된 기간과 겹칩니다/);
+  assert.match(completionFailureMessage(500, undefined, false), /\(500\)/);
+});
+
+test('a saved commission or correction clears its form so another click cannot store it twice', () => {
+  for (const [name, next] of [['commission', 'correction'], ['correction', 'return']]) {
+    const body = source.slice(source.indexOf(`async function ${name}(`)).split(
+      next === 'return' ? '\n  return ' : `async function ${next}(`)[0];
+    assert.match(body, /const form = event\.currentTarget;/, name);
+    assert.match(body, new RegExp(`${name}Retry\\.current = null;\\s+form\\.reset\\(\\);`), name);
+  }
 });

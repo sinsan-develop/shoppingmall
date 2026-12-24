@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { newId } from '../../../../lib/new-id';
 
 type Campaign = { id: string; title: string; kind: 'goods_discount' | 'shipping_support';
   status: 'active' | 'stopped'; versionId: string; version: number;
@@ -219,7 +220,7 @@ export default function AdminPromotionsPage() {
         { reason }, '프로모션을 중지했습니다'); }}
       onGrant={(id, accountId, reason) => {
         const identity = `${id}|${accountId}|${reason}`;
-        const key = grantKeys.current.get(identity) ?? crypto.randomUUID();
+        const key = grantKeys.current.get(identity) ?? newId();
         grantKeys.current.set(identity, key);
         void mutate(`/promotions/admin/campaigns/${encodeURIComponent(id)}/grants`,
           { accountId, reason }, '고객에게 쿠폰을 발행했습니다', key).then((saved) => {

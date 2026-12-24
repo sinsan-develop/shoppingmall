@@ -154,7 +154,7 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
       ids.claimTwo = second.id;
       const key = randomUUID();
       const decide = (claimId) => approveClaim(pool, { claimId,
-        adminAccountId: ids.admin,reason: '동시 결정키 경합',idempotencyKey: key },
+        adminAccountId: ids.admin,reason: '동시 결정키 경합',version: 1,idempotencyKey: key },
       { APP_ENV: 'development',PAYMENT_MODE: 'mock' });
       const results = await Promise.allSettled([decide(first.id),decide(second.id)]);
       assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
@@ -255,13 +255,13 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
       const request = (role, requestKey = key, reason = '관리자 오배송 승인') => fetch(path, { method: 'POST',
         headers: { cookie: cookies[role],origin: 'http://127.0.0.1:9091',
           'content-type': 'application/json','idempotency-key': requestKey },
-        body: JSON.stringify({ decision: 'approve',reason }),
+        body: JSON.stringify({ decision: 'approve',reason,version: 1 }),
       });
       assert.equal((await request('customer',randomUUID())).status, 403);
       assert.equal((await request('seller',randomUUID())).status, 403);
       if (scenario === 'http_resume') {
         const pending = await approveClaim(pool, { claimId: claim.id,
-          adminAccountId: ids.admin,reason: '오배송 재개 시험',
+          adminAccountId: ids.admin,reason: '오배송 재개 시험',version: 1,
           idempotencyKey: randomUUID() });
         assert.equal(pending.status, 'REFUND_PROCESSING');
         const resume = (role, origin = 'http://127.0.0.1:9091') => fetch(resumePath, {
@@ -326,7 +326,7 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
       quantity: 1,idempotencyKey: randomUUID() });
     ids.claim = claim.id;
     const decision = await approveClaim(pool, { claimId: claim.id,
-      adminAccountId: ids.admin,reason: '오배송 교환 승인·환불',
+      adminAccountId: ids.admin,reason: '오배송 교환 승인·환불',version: 1,
       idempotencyKey: randomUUID() },
     { APP_ENV: 'development',PAYMENT_MODE: 'mock' });
     assert.equal(decision.status, 'REFUND_PROCESSING');

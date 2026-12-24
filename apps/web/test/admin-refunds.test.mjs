@@ -46,6 +46,6 @@ test('refund admin source keeps decision keys stable until the server confirms a
   const source = readFileSync(new URL('../app/account/admin/refunds/page.tsx', import.meta.url), 'utf8');
   assert.match(source, /decisionKeys\.current/);
   assert.match(source, /idempotency-key/);
-  assert.match(source, /crypto\.randomUUID/);
+  assert.match(source, /newId\(\)/);
   assert.match(source, /response\.status === 409/);
 });

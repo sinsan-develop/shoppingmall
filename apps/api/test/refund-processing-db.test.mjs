@@ -109,6 +109,8 @@ async function seedPaidOrder(pool) {
 
 async function cleanup(pool, ids) {
   if (!ids?.orderId) return;
+  // 정산 사건은 지울 수 없게 보호되므로, 사건이 남은 주문은 격리 DB와 함께 폐기한다.
+  if ((await pool.query('SELECT 1 FROM settlement_events WHERE checkout_order_id=$1 LIMIT 1', [ids.orderId])).rowCount) return;
   await pool.query(`DELETE FROM refund_event_conflicts WHERE original_event_id IN
     (SELECT e.id FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id
      JOIN refund_cases c ON c.id=a.refund_case_id WHERE c.checkout_order_id=$1)`, [ids.orderId]);
@@ -224,6 +226,8 @@ test('sequential pre-shipment refunds preserve snapshots and refund shipping onc
     await assert.rejects(() => decideRefundCase(pool, { ...firstDecisionRequest,
       reason: '다른 결정 내용' }, { APP_ENV: 'development', PAYMENT_MODE: 'mock' }),
     /Refund conflict/);
+    await assert.rejects(() => createRefundCase(pool, { ...firstRequest, idempotencyKey: randomUUID(),
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reason: '처리 중 수량 초과' }), /Refund conflict/);
     const adapter = new MockRefundAdapter();
     const firstVerified = adapter.verify({ providerRefundId: firstDecision.providerRefundId,
       orderId: ids.orderId, paymentId: ids.paymentId, amountWon: firstDecision.totalRefundWon,
@@ -236,6 +240,13 @@ test('sequential pre-shipment refunds preserve snapshots and refund shipping onc
     await assert.rejects(() => recordVerifiedRefundEvent(pool, firstDecision.attemptId,
       { ...firstVerified, amountWon: firstVerified.amountWon + 1 }), /Refund event conflict/);
 
+    const beforeOver = (await pool.query('SELECT count(*)::int AS n FROM refund_cases WHERE checkout_order_id=$1',
+      [ids.orderId])).rows[0].n;
+    await assert.rejects(() => createRefundCase(pool, { ...firstRequest, idempotencyKey: randomUUID(),
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reason: '남은 수량 초과' }), /Refund conflict/);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM refund_cases WHERE checkout_order_id=$1',
+      [ids.orderId])).rows[0].n, beforeOver);
+    assert.equal((await createRefundCase(pool, firstRequest)).id, first.id);
     const second = await createRefundCase(pool, { ...firstRequest, idempotencyKey: randomUUID(),
       lines: [{ optionId: ids.optionId, quantity: 2 }], reason: '나머지 출고 전 취소' });
     await pool.query(`INSERT INTO product_sale_stop_requests

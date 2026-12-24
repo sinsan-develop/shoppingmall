@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { PrivateImage } from '../../private-image';
+import { useHashTarget } from '../hash-target';
 
 type Proposal = { productId: string; revisionId: string; title: string; sellerName: string; proposedAt: string;
   description: string; originLabel: string; shippingMode: 'seller_direct' | 'owool_fulfillment';
@@ -159,6 +160,8 @@ export default function AdminProposalsPage() {
   const [saleStopRequests, setSaleStopRequests] = useState<SaleStopRequest[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+
+  useHashTarget(state === 'ready');
 
   async function load(signal?: AbortSignal) {
     if (!apiOrigin) throw new Error('API unavailable');

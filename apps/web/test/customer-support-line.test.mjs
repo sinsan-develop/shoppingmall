@@ -4,7 +4,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { canEditReview,createReviewImageUploadKeys,reviewStatusLabel,CustomerSupportLine,
-  CustomerReviewImages } from
+  CustomerReviewImages,hiddenReviewReason,reviewSaveFailure,reviewImageFailure } from
   '../app/account/customer/support-line.tsx';
 
 const line = { productId: 'product-a',optionId: 'option-a',productName: '가상 고추',
@@ -32,7 +32,7 @@ test('customer line actions require SHIPPED display and explicit manual confirma
 });
 
 test('customer order page mounts purchase confirmation beside existing claim flow', () => {
-  const source = readFileSync(new URL('../app/account/customer/page.tsx',import.meta.url),'utf8');
+  const source = readFileSync(new URL('../app/account/customer/order-panel.tsx',import.meta.url),'utf8');
   assert.match(source,/import \{ CustomerSupportLine \} from '\.\/support-line'/);
   assert.match(source,/<CustomerSupportLine\b/);
   assert.match(source,/<CustomerClaimLine\b/);
@@ -83,7 +83,36 @@ test('hidden own review keeps its persisted private photo preview without an upl
     reviewStatus:'HIDDEN' },review),false);
   const html = renderToStaticMarkup(createElement(CustomerReviewImages,{ review,
     origin:'http://127.0.0.1:9092' }));
-  assert.match(html,/등록된 사진/);
+  assert.match(html,/사진 1/);
   assert.match(html,/customer\/support\/reviews\/review-a\/images\/image-a\/preview/);
   assert.doesNotMatch(html,/사진 추가|사진 등록/);
+});
+
+test('own review photos are told apart by picture and order, not by bytes', () => {
+  const images = ['a','b'].map((id) => ({ id,sizeBytes:1694,scanStatus:id === 'a' ? 'PASS' : 'PENDING' }));
+  const html = renderToStaticMarkup(createElement(CustomerReviewImages,{ origin:'http://127.0.0.1:9092',
+    review:{ id:'review-a',rating:5,body:'후기',status:'PENDING',images } }));
+  for (const label of ['사진 1','사진 2','확인됨','확인 대기','사진을 불러오는 중'])
+    assert.ok(html.includes(label),label);
+  assert.doesNotMatch(html,/바이트|1694/);
+});
+
+test('a hidden review shows the latest reason the operator left', () => {
+  const event = (action,reason) => ({ action,reason });
+  assert.equal(hiddenReviewReason([event('CREATED',null),event('HIDDEN','첫 사유'),event('HIDDEN','광고성 내용')]),'광고성 내용');
+  assert.equal(hiddenReviewReason([event('CREATED',null)]),undefined);
+  assert.equal(hiddenReviewReason(undefined),undefined);
+});
+
+test('review and photo failures say what to do next', () => {
+  assert.match(reviewSaveFailure(401),/다시 로그인/);
+  assert.match(reviewSaveFailure(404),/본인 구매확정 또는 리뷰/);
+  assert.match(reviewSaveFailure(503),/같은 내용으로 다시 시도/);
+  assert.match(reviewImageFailure(400),/사진 파일을 읽을 수 없습니다.*다른 사진/);
+  assert.doesNotMatch(reviewImageFailure(400),/같은 사진/);
+  assert.match(reviewImageFailure(409,'image_limit'),/최대 5장/);
+  assert.doesNotMatch(reviewImageFailure(409,'support_conflict'),/5장/);
+  assert.match(reviewImageFailure(413),/5MiB/);
+  assert.match(reviewImageFailure(401),/다시 로그인/);
+  assert.match(reviewImageFailure(500),/같은 사진으로 다시 시도/);
 });

@@ -6,9 +6,17 @@ import { readToken, requireOrigin } from '../auth/controller.js';
 import { AuthRepository } from '../auth/repository.js';
 import { DatabaseService } from '../db/service.js';
 import { CustomerProfile, type AddressInput, type PreferenceInput } from './profile.js';
+import { readOwnDeletionRequest } from './deletion-requests.js';
 import { CustomerEngagement } from './engagement.js';
 
-type RequestHeaders = { headers: { cookie?: string; origin?: string } };
+type RequestHeaders = { headers: { cookie?: string; origin?: string; 'idempotency-key'?: string } };
+
+function rethrowAddress(error: unknown): never {
+  if (error instanceof Error && error.message === 'Invalid address') throw new BadRequestException();
+  if (error instanceof Error && error.message === 'Address unavailable') throw new NotFoundException();
+  if (error instanceof Error && error.message === 'Address conflict') throw new ConflictException();
+  throw error;
+}
 
 @Controller('customer')
 export class CustomerController {
@@ -22,7 +30,7 @@ export class CustomerController {
     const actor = await new AuthRepository(pool).getSession(token);
     if (!actor) throw new UnauthorizedException();
     if (actor.role !== 'customer') throw new ForbiddenException();
-    return { actor, profile: new CustomerProfile(pool), engagement: new CustomerEngagement(pool) };
+    return { actor, pool, profile: new CustomerProfile(pool), engagement: new CustomerEngagement(pool) };
   }
 
   @Get('favorites')
@@ -107,12 +115,31 @@ export class CustomerController {
     const { actor, profile } = await this.context(request);
     if (!body || typeof body !== 'object') throw new BadRequestException();
     try {
-      const id = await profile.addAddress(actor, actor.accountId, body as AddressInput);
+      const id = await profile.addAddress(actor, actor.accountId, body as AddressInput,
+        request.headers['idempotency-key']);
       return { id };
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Invalid address') throw new BadRequestException();
-      throw error;
-    }
+    } catch (error) { rethrowAddress(error); }
+  }
+
+  @Put('addresses/:addressId')
+  async updateAddress(@Req() request: RequestHeaders, @Param('addressId') addressId: string, @Body() body: unknown) {
+    requireOrigin(request);
+    const { actor, profile } = await this.context(request);
+    if (!body || typeof body !== 'object') throw new BadRequestException();
+    try {
+      await profile.updateAddress(actor, actor.accountId, addressId, body as AddressInput);
+      return { id: addressId };
+    } catch (error) { rethrowAddress(error); }
+  }
+
+  @Delete('addresses/:addressId')
+  async removeAddress(@Req() request: RequestHeaders, @Param('addressId') addressId: string) {
+    requireOrigin(request);
+    const { actor, profile } = await this.context(request);
+    try {
+      await profile.removeAddress(actor, actor.accountId, addressId);
+      return { id: addressId };
+    } catch (error) { rethrowAddress(error); }
   }
 
   @Get('preferences')
@@ -133,6 +160,12 @@ export class CustomerController {
       if (error instanceof Error && error.message === 'Invalid preferences') throw new BadRequestException();
       throw error;
     }
+  }
+
+  @Get('deletion-request')
+  async viewDeletionRequest(@Req() request: RequestHeaders) {
+    const { actor, pool } = await this.context(request);
+    return { request: await readOwnDeletionRequest(pool, actor.accountId) };
   }
 
   @Post('deletion-request')

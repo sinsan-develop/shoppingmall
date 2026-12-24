@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { claimActionLabel, claimActorRoleLabel, claimEventReasonLabel,
   claimKindLabel, claimReasonCodeLabel, claimStatusLabel } from '../../support-claim-labels';
+import { newId } from '../../../../lib/new-id';
 
 type Summary = { id: string; productId: string; shipmentOrderId: string;
   kind: string; reasonCode: string; status: string; createdAt: string };
@@ -132,7 +133,7 @@ export function SellerClaimsPanel() {
   async function reply(body: string) {
     if (!apiOrigin || !selected || busy) return;
     const identity = `${selected.id}|${body}`;
-    const key = replyKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = replyKeys.current.get(identity) ?? newId();
     replyKeys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {

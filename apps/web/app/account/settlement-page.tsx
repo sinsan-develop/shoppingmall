@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SettlementReportView, type SettlementReport } from './settlement-report';
+import { newId } from '../../lib/new-id';
 
 type Choice = { id: string; name: string; categoryId?: string };
 type Filter = { from: string; to: string; categoryId: string; sellerId: string };
@@ -17,6 +18,20 @@ export function completionCandidates(sellers: Choice[], filter: Pick<Filter, 'ca
   return sellers.filter((seller) =>
     (!filter.categoryId || seller.categoryId === filter.categoryId) &&
     (!filter.sellerId || seller.id === filter.sellerId));
+}
+
+export function shownEventCount(report: Pick<SettlementReport, 'groups'>, sellerId: string): number {
+  return report.groups.find((group) => group.sellerId === sellerId)?.items.length ?? 0;
+}
+
+export function completionFailureMessage(httpStatus: number, reason: string | undefined,
+  categoryFiltered: boolean): string {
+  if (reason === 'settlement_content_changed')
+    return '화면에서 본 내역과 실제 내역이 달라져 완료하지 않았습니다. ' + (categoryFiltered
+      ? '다른 분류의 내역이 있을 수 있으니 전체 분류로 조회해 금액을 확인한 뒤 다시 완료해 주세요.'
+      : '새로 불러온 금액을 확인한 뒤 다시 완료해 주세요.');
+  return httpStatus === 409 ? '이미 완료된 기간과 겹칩니다. 기간을 확인해 주세요.'
+    : `완료 기록에 실패했습니다. (${httpStatus})`;
 }
 
 export function seoulInputToIso(value: string): string {
@@ -131,7 +146,7 @@ export function SettlementPage({ role }: { role: Role }) {
     if (!authorized || !apiOrigin) return;
     const controller = new AbortController();
     async function load() {
-      setBusy(true); setError(''); setReport(null);
+      setBusy(true); setReport(null);
       try {
         const params = new URLSearchParams({ from: filter.from, to: filter.to });
         if (role === 'admin') {
@@ -158,22 +173,26 @@ export function SettlementPage({ role }: { role: Role }) {
     setFilter({ from: String(values.get('from') ?? ''), to: String(values.get('to') ?? ''),
       categoryId: role === 'admin' ? String(values.get('categoryId') ?? '') : '',
       sellerId: role === 'admin' ? String(values.get('sellerId') ?? '') : '' });
-    setNotice('');
+    setError(''); setNotice('');
   }
 
   async function complete(event: FormEvent<HTMLFormElement>, sellerId: string, sellerName: string) {
     event.preventDefault();
-    if (!apiOrigin || saving) return;
+    if (!apiOrigin || saving || !report) return;
     setSaving(true); setError(''); setNotice('');
     const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
     try {
       const response = await fetch(`${apiOrigin}/admin/settlement/completions`, {
         method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId, from: filter.from, to: filter.to, reason }),
+        body: JSON.stringify({ sellerId, from: filter.from, to: filter.to, reason,
+          expectedEventCount: shownEventCount(report, sellerId) }),
       });
-      if (!response.ok) throw new Error(response.status === 409
-        ? '이미 완료된 기간과 겹칩니다. 기간을 확인해 주세요.'
-        : `완료 기록에 실패했습니다. (${response.status})`);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null) as { status?: string } | null;
+        if (response.status === 409) setReload((value) => value + 1);
+        throw new Error(completionFailureMessage(response.status, failure?.status,
+          Boolean(filter.categoryId)));
+      }
       setNotice(`${sellerName} · ${filter.from} ~ ${filter.to} 완료 여부를 기록했습니다.`);
       setReload((value) => value + 1);
     } catch (reason) {
@@ -184,7 +203,8 @@ export function SettlementPage({ role }: { role: Role }) {
   async function commission(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!apiOrigin || saving || role !== 'admin') return;
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const sellerId = String(values.get('sellerId') ?? '');
     const amountWon = Number(values.get('amountWon'));
     const reason = String(values.get('reason') ?? '').trim();
@@ -192,7 +212,7 @@ export function SettlementPage({ role }: { role: Role }) {
       const occurredAt = seoulInputToIso(String(values.get('occurredAt') ?? ''));
       const signature = JSON.stringify([sellerId, amountWon, occurredAt, reason]);
       if (!commissionRetry.current || commissionRetry.current.signature !== signature) {
-        commissionRetry.current = { signature, requestId: crypto.randomUUID() };
+        commissionRetry.current = { signature, requestId: newId() };
       }
       setSaving(true); setError(''); setNotice('');
       const response = await fetch(`${apiOrigin}/admin/settlement/commissions`, {
@@ -204,6 +224,7 @@ export function SettlementPage({ role }: { role: Role }) {
         ? '같은 요청 번호의 내용이 달라 기록하지 않았습니다.'
         : `수수료 기록에 실패했습니다. (${response.status})`);
       commissionRetry.current = null;
+      form.reset();
       setNotice('수수료 발생 내역을 기록했습니다. 완료 기간에 해당하면 추가 발생으로 표시됩니다.');
       setReload((value) => value + 1);
     } catch (reason) {
@@ -214,14 +235,15 @@ export function SettlementPage({ role }: { role: Role }) {
   async function correction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!apiOrigin || saving || role !== 'admin') return;
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const originalEventId = String(values.get('originalEventId') ?? '').trim();
     const direction = String(values.get('direction') ?? '');
     const amountWon = Number(values.get('amountWon'));
     const reason = String(values.get('reason') ?? '').trim();
     const signature = JSON.stringify([originalEventId, direction, amountWon, reason]);
     if (!correctionRetry.current || correctionRetry.current.signature !== signature)
-      correctionRetry.current = { signature, requestId: crypto.randomUUID() };
+      correctionRetry.current = { signature, requestId: newId() };
     setSaving(true); setError(''); setNotice('');
     try {
       const response = await fetch(`${apiOrigin}/admin/settlement/corrections`, {
@@ -235,6 +257,8 @@ export function SettlementPage({ role }: { role: Role }) {
       const saved = await response.json() as CorrectionReceipt;
       const resultMessage = correctionResultMessage(saved);
       correctionRetry.current = null;
+      form.reset();
+      setSelectedOriginalId('');
       setNotice(resultMessage);
       setReload((value) => value + 1);
     } catch (reason) {

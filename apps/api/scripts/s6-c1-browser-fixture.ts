@@ -42,7 +42,7 @@ try {
   [`qa:${randomUUID()}`, sellerId, `QA C1 판매자 ${run}`, categoryId,
     `QA C1 분류 ${run}`, randomUUID(), adminId])).rows[0].id;
   await completeSellerPeriodTransaction(pool, adminId, { sellerId,
-    from: '2026-05-01', to: '2026-05-20', reason: '브라우저 QA 확인' });
+    from: '2026-05-01', to: '2026-05-20', reason: '브라우저 QA 확인', expectedEventCount: 1 });
   await recordCorrectionTransaction(pool, adminId, { originalEventId,
     requestId: randomUUID(), direction: 'decrease', amountWon: 2000,
     reason: '브라우저 QA 정정' });

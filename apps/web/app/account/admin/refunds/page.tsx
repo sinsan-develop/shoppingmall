@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { newId } from '../../../../lib/new-id';
 
 type RefundStatus = 'REQUESTED' | 'APPROVED' | 'PROCESSING' | 'REFUNDED' | 'REJECTED' | 'REVIEW_REQUIRED';
 type RefundSummary = { id: string; checkoutOrderId: string; shipmentOrderId: string;
@@ -182,7 +183,7 @@ export default function AdminRefundsPage() {
       preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED', lines } :
       { decision, reason, preShipmentConfirmed: false, lines: [] };
     const identity = `${selected.id}|${JSON.stringify(body)}`;
-    const key = decisionKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = decisionKeys.current.get(identity) ?? newId();
     decisionKeys.current.set(identity, key);
     setBusy(true); setMessage('');
     try {

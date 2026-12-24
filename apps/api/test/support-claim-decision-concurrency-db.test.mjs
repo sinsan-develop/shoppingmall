@@ -166,6 +166,10 @@ test('fresh 0018 PRE/POST constraints and concurrent admin decision keys',
           VALUES ($1,$2,$3,$4,$5,$6,'CLAIM','quality_issue','동시 결정 시험',1,$7)
           RETURNING id`, [ids.order,ids.shipment,ids.option,ids.product,ids.customer,
             ids.seller,randomUUID()])).rows[0].id);
+        await client.query(`INSERT INTO support_claim_events
+          (claim_id,action,actor_account_id,actor_role,reason,before_status,after_status)
+          VALUES ($1,'REQUESTED',$2,'customer','Claim requested',NULL,'REQUESTED')`,
+        [ids.claims[index],ids.customer]);
       }
       await client.query('COMMIT');
       committed = true;
@@ -173,7 +177,7 @@ test('fresh 0018 PRE/POST constraints and concurrent admin decision keys',
       const key = randomUUID();
       const results = await Promise.allSettled(ids.claims.map((claimId) =>
         rejectClaim(pool, { claimId,adminAccountId: ids.admin,
-          reason: '동시 결정',idempotencyKey: key })));
+          reason: '동시 결정',version: 1,idempotencyKey: key })));
       assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
       const rejected = results.find(({ status }) => status === 'rejected');
       assert.equal(rejected.reason.message, 'Support conflict',

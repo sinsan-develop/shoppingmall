@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { newHomeId } from './ids';
+import { newId } from '../../../../lib/new-id';
 import { confirmSavedDraft } from './save-response';
 
 type Product = { productId: string; title: string; sellerName: string };
@@ -55,11 +55,11 @@ export function AdminHomeView({ draft, categories, sellers, products, history, p
   const changeEvent = (index: number, patch: Partial<Event>) =>
     onChange({ ...draft.payload, events: events.map((item, position) => position === index ? { ...item, ...patch } : item) });
   const addMenu = () => onChange({ ...draft.payload, menu: [...menu,
-    { id: newHomeId(), label: '', displayOrder: menu.length, visible: true, target: { type: 'catalog' } }] });
+    { id: newId(), label: '', displayOrder: menu.length, visible: true, target: { type: 'catalog' } }] });
   const addEvent = () => {
     const start = new Date();
     const end = new Date(start.getTime() + 86400000);
-    onChange({ ...draft.payload, events: [...events, { id: newHomeId(), title: '', description: '',
+    onChange({ ...draft.payload, events: [...events, { id: newId(), title: '', description: '',
       displayOrder: events.length, startAt: start.toISOString(), endAt: end.toISOString(),
       productIds: [], heroProductId: '', heroImageId: null }] });
   };

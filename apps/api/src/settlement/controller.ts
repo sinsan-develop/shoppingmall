@@ -69,15 +69,19 @@ export class AdminSettlementController {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
       throw new BadRequestException({ status: 'invalid_settlement_completion' });
     const body = raw as Record<string, unknown>;
-    if (Object.keys(body).some((key) => !['sellerId', 'from', 'to', 'reason'].includes(key)) ||
+    if (Object.keys(body).some((key) => !['sellerId', 'from', 'to', 'reason',
+      'expectedEventCount'].includes(key)) ||
         typeof body.sellerId !== 'string' || typeof body.from !== 'string' ||
-        typeof body.to !== 'string' || typeof body.reason !== 'string')
+        typeof body.to !== 'string' || typeof body.reason !== 'string' ||
+        typeof body.expectedEventCount !== 'number')
       throw new BadRequestException({ status: 'invalid_settlement_completion' });
     try {
       return await completeSellerPeriodTransaction(pool, accountId, body as CompleteSellerPeriodInput);
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === '23P01')
         throw new ConflictException({ status: 'settlement_period_overlap' });
+      if (error instanceof Error && error.message === 'Settlement content changed')
+        throw new ConflictException({ status: 'settlement_content_changed' });
       if (error instanceof Error && (error.message === 'Invalid settlement completion' ||
           error.message === 'Invalid settlement query'))
         throw new BadRequestException({ status: 'invalid_settlement_completion' });

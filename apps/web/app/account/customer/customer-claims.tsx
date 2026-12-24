@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { claimActionLabel, claimActorRoleLabel, claimEventReasonLabel,
   claimKindLabel, claimReasonCodeLabel, claimStatusLabel } from '../support-claim-labels';
+import { newId } from '../../../lib/new-id';
 
 type Line = { productId: string; optionId: string; productName: string;
   optionName: string; quantity: number; remainingQuantity: number; claimAvailableQuantity: number };
@@ -44,7 +45,7 @@ export function CustomerClaimLine({ orderId,shipmentOrderId,status,line,onCreate
       kind: String(fields.get('kind') ?? ''),reasonCode: String(fields.get('reasonCode') ?? ''),
       reason: String(fields.get('reason') ?? '').trim(),quantity: Number(fields.get('quantity')) };
     const identity = JSON.stringify(body);
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {
@@ -159,7 +160,7 @@ export function CustomerClaimsPanel({ refresh }: { refresh: number }) {
   const [nextCursor,setNextCursor] = useState<string | null>(null);
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
-  const uploadKeys = useRef(createEvidenceUploadKeys(() => crypto.randomUUID()));
+  const uploadKeys = useRef(createEvidenceUploadKeys(() => newId()));
 
   async function loadList(cursor?: string,signal?: AbortSignal) {
     if (!apiOrigin) throw new Error('API unavailable');

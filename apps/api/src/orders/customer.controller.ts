@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get,
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpException,
   Inject, NotFoundException, Param, Post, Query, Req, Res, ServiceUnavailableException,
   UnauthorizedException } from '@nestjs/common';
 import { readToken, requireOrigin } from '../auth/controller.js';
@@ -6,6 +6,8 @@ import { AuthRepository } from '../auth/repository.js';
 import { DatabaseService } from '../db/service.js';
 import { getOrderSnapshotConsistent } from './repository.js';
 import { submitPendingOrderWithDisposition } from './service.js';
+import { checkCodeAttempts } from '../promotions/code-attempts.js';
+import { codeAttempts } from '../promotions/customer-service.js';
 import type { PromotionSelection } from '../promotions/usage-service.js';
 import { MockPaymentAdapter, NoChargePaymentAdapter } from '../payments/mock-adapter.js';
 import { getPaymentAttempt, recordVerifiedPaymentEvent,
@@ -84,6 +86,8 @@ export class CustomerOrderController {
     if (!idempotencyKey || !uuid.test(idempotencyKey)) throw new BadRequestException();
     const input = parseBody(body);
     try {
+      await checkCodeAttempts(pool, accountId, codeAttempts(input.selections.goodsCoupon,
+        input.selections.shippingCoupons?.map(({ selector: chosen }) => chosen)));
       const result = await submitPendingOrderWithDisposition(pool, accountId,
         { ...input, idempotencyKey });
       reply.status(result.created ? 201 : 200);
@@ -92,6 +96,7 @@ export class CustomerOrderController {
       const message = error instanceof Error ? error.message : '';
       if (['Invalid order request', 'Invalid promotion selection'].includes(message))
         throw new BadRequestException();
+      if (message === 'Promotion code limited') throw new HttpException({ status: 'promotion_code_limited' }, 429);
       if (['Address unavailable', 'Order unavailable', 'Promotion unavailable'].includes(message))
         throw new NotFoundException();
       if (['Order conflict', 'Reservation unavailable', 'Reserved product changed',

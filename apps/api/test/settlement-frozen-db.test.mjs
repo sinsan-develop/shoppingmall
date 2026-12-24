@@ -32,7 +32,7 @@ test('real DB freezes member events, isolates backdated commission and rejects i
       requestId: randomUUID(), amountWon: 500, occurredAt: '2026-05-02T00:00:00.000Z',
       reason: 'B 수수료' });
     const completed = await completeSellerPeriod(client, adminId, { sellerId: sellerA,
-      from: '2026-05-01', to: '2026-05-20', reason: '오프라인 확인' });
+      from: '2026-05-01', to: '2026-05-20', reason: '오프라인 확인', expectedEventCount: 1 });
     async function rejected(statement, values, code) {
       await client.query('SAVEPOINT bad_link');
       try {

@@ -41,7 +41,7 @@ test('isolated DB records immutable signed correction after completion', {
         $3,'QA 당시 분류 A','manual_commission',$4,$5,'원수수료') RETURNING id`,
     [`qa:${randomUUID()}`, sellerId, categoryA, randomUUID(), adminId])).rows[0].id;
     const may = await completeSellerPeriod(client, adminId, { sellerId,
-      from: '2026-05-01', to: '2026-05-20', reason: '5월 완료' });
+      from: '2026-05-01', to: '2026-05-20', reason: '5월 완료', expectedEventCount: 1 });
     const request = { originalEventId, requestId: randomUUID(), direction: 'decrease',
       amountWon: 2000, reason: '입력 오류 정정' };
     const correction = await recordCorrection(client, adminId, request);

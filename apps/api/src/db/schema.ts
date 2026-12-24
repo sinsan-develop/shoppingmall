@@ -546,6 +546,42 @@ export const notificationAttempts = pgTable('notification_attempts', {
       AND ${table.finishedAt} IS NOT NULL AND ${table.errorCode} IS NOT NULL)`),
 ]);
 
+export const pushDevices = pgTable('push_devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  accountId: uuid('account_id').notNull().references(() => accounts.id),
+  sessionId: uuid('session_id').notNull().references(() => authSessions.id),
+  installationId: uuid('installation_id').notNull(),
+  provider: text('provider').notNull(),
+  platform: text('platform').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  tokenCiphertext: text('token_ciphertext'),
+  status: text('status').notNull().default('active'),
+  registeredAt: timestamp('registered_at', { withTimezone: true }).notNull().defaultNow(),
+  disabledAt: timestamp('disabled_at', { withTimezone: true }),
+  disabledReason: text('disabled_reason'),
+}, (table) => [
+  uniqueIndex('push_devices_token_active_uq').on(table.tokenHash).where(sql`${table.status} = 'active'`),
+  uniqueIndex('push_devices_session_active_uq').on(table.sessionId).where(sql`${table.status} = 'active'`),
+  uniqueIndex('push_devices_installation_active_uq').on(table.accountId, table.installationId)
+    .where(sql`${table.status} = 'active'`),
+]);
+
+export const pushDeliveries = pgTable('push_deliveries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  jobId: uuid('job_id').notNull().references(() => notificationJobs.id),
+  deviceId: uuid('device_id').notNull().references(() => pushDevices.id),
+  status: text('status').notNull().default('PENDING'),
+  ticketId: text('ticket_id'),
+  errorCode: text('error_code'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  ticketedAt: timestamp('ticketed_at', { withTimezone: true }),
+  nextReceiptAt: timestamp('next_receipt_at', { withTimezone: true }),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('push_deliveries_job_device_uq').on(table.jobId, table.deviceId),
+  index('push_deliveries_receipt_idx').on(table.nextReceiptAt).where(sql`${table.status} = 'TICKETED'`),
+]);
+
 export const accountDeletionRequests = pgTable('account_deletion_requests', {
   id: uuid('id').primaryKey().defaultRandom(),
   accountId: uuid('account_id').notNull().references(() => accounts.id),

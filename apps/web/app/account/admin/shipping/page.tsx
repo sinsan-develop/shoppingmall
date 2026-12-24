@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { ShippingFields, ShippingSummary, readShippingFields, type ShippingPolicy } from '../../shipping-fields';
+import { useHashTarget } from '../hash-target';
 
 type Locks = { feeWon: boolean; freeThresholdWon: boolean; cutoffTime: boolean };
 type Global = { policy: ShippingPolicy; locks: Locks };
@@ -70,6 +71,8 @@ export default function AdminShippingPage() {
   const [requests, setRequests] = useState<Pending[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+
+  useHashTarget(state === 'ready');
 
   async function reload(signal?: AbortSignal) {
     if (!apiOrigin) throw new Error('API unavailable');

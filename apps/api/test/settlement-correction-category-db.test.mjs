@@ -117,7 +117,7 @@ test('admin correction records current Y category and preserves completed X tota
       LANGUAGE sql STABLE AS $$ SELECT TIMESTAMPTZ '2026-05-20 00:00:00+00' $$`);
     await client.query('SET LOCAL search_path = qa_clock, pg_catalog, public');
     const may = await completeSellerPeriod(client, adminId, { sellerId,
-      from: '2026-05-01', to: '2026-05-20', reason: '5월 정산' });
+      from: '2026-05-01', to: '2026-05-20', reason: '5월 정산', expectedEventCount: 1 });
     assert.equal(may.completedAt, '2026-05-20T00:00:00.000Z');
     await client.query('UPDATE sellers SET category_id=$1 WHERE id=$2', [yId, sellerId]);
     await client.query(`CREATE OR REPLACE FUNCTION qa_clock.statement_timestamp() RETURNS timestamptz

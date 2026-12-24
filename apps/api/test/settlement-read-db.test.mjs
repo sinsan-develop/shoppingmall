@@ -50,9 +50,9 @@ test('actual ledger read preserves category, seller and occurrence-period bounda
         categoryId, categoryName, sourceId, adminId]);
     }
     await completeSellerPeriod(client, adminId, { sellerId: farmA,
-      from: '2026-05-01', to: '2026-05-20', reason: '오프라인 확인' });
+      from: '2026-05-01', to: '2026-05-20', reason: '오프라인 확인', expectedEventCount: 1 });
     await completeSellerPeriod(client, adminId, { sellerId: farmC,
-      from: '2026-05-01', to: '2026-05-20', reason: '거래 없음 확인' });
+      from: '2026-05-01', to: '2026-05-20', reason: '거래 없음 확인', expectedEventCount: 0 });
     const all = await readSettlement(client, parseSettlementQuery({ from: '2026-05-01',
       to: '2026-05-20' }));
     assert.deepEqual(all.groups.map(({ sellerName, totals }) => [sellerName, totals.commission]),

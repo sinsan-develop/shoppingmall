@@ -50,7 +50,7 @@
 
 | 경로 | 계약 |
 | --- | --- |
-| `POST /customer/checkout/orders/:orderId/refund-cases` | 본인 PAID 주문, 동일 Origin·세션·UUID `Idempotency-Key`. 본문: `shipmentOrderId`, `lines:[{optionId,quantity}]`, `reasonCode: customer_request|quality_issue|wrong_delivery|damaged|other`, 1~500자 `reason`. 서버가 원결제 스냅샷·가능 수량·견적을 계산하되 출고 전으로 확정하지 않는다. 201 생성/200 같은 키 같은 본문 재조회, 다른 본문 409, 타인 주문 404, 판매자 403. 카드·계좌정보 없음. |
+| `POST /customer/checkout/orders/:orderId/refund-cases` | 본인 PAID 주문, 동일 Origin·세션·UUID `Idempotency-Key`. 본문: `shipmentOrderId`, `lines:[{optionId,quantity}]`, `reasonCode: customer_request|quality_issue|wrong_delivery|damaged|other`, 1~500자 `reason`. 서버가 원결제 스냅샷·가능 수량·견적을 계산하되 출고 전으로 확정하지 않는다. 이미 환불했거나 처리 중인 수량을 뺀 남은 수량을 넘는 요청은 접수하지 않고 `409 refund_conflict`로 답한다. 201 생성/200 같은 키 같은 본문 재조회, 다른 본문 409, 타인 주문 404, 판매자 403. 카드·계좌정보 없음. |
 | `GET /customer/checkout/orders/:orderId/refund-cases` 및 `GET .../:caseId` | 본인 주문만 상태·수량·상품액/실배송비 환급·요청/결정/완료 시각·사유·원거래 식별자를 조회. 결정 전 금액은 확정액이 아닌 견적으로 표시한다. 관리자 내부 메모·증빙/개인정보 비노출. |
 | `POST /refunds/admin/cases` | 관리자 직권 요청. 본문에 고객 요청 필드와 원 `checkoutOrderId`를 추가한다. 동일 Origin·세션·UUID `Idempotency-Key`; 생성과 결정은 별도 호출·이력이다. |
 | `GET /refunds/admin/cases` 및 `GET .../:caseId` | 관리자 전체 사례 상태/기간/발송 주문 조회, 금액·검증 사건·감사 이력 확인. 판매자/고객 접근 거부. |

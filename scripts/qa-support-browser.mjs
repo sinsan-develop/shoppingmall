@@ -350,7 +350,8 @@ try {
       validateSupportUiSystemTarget(fixture.runId,resumeTarget.systemId,actual);
       const pending = await approveClaim(pool, { claimId,
         adminAccountId:fixture.accountIds[4],reason:'가상 모의 환불 재개 준비',
-        idempotencyKey:randomUUID() },
+        version:Number((await pool.query(`SELECT count(*) AS n FROM support_claim_events
+          WHERE claim_id=$1`,[claimId])).rows[0].n),idempotencyKey:randomUUID() },
       { APP_ENV:'development',PAYMENT_MODE:'mock' });
       assert.equal(pending.status,'REFUND_PROCESSING');
     } finally { await pool.end(); }

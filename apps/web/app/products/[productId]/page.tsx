@@ -7,6 +7,7 @@ import { EngagementControls } from './engagement-controls';
 import { ProductCartControls } from './cart-controls';
 import { ProductQuestions } from './questions';
 import { PublicCustomerReviews } from './customer-reviews';
+import { productLoadFailureMessage } from '../product-load-error';
 
 type Option = { id: string; name: string; priceWon: number; sellableQuantity: number };
 type ProductImage = { id: string; purpose: 'thumbnail' | 'detail'; displayOrder: number };
@@ -56,8 +57,8 @@ export function ProductDetailView({ product, loading = false, error }: ViewProps
           </div>
         </div>
         <section className="detail-description" aria-label="상품 설명"><h2>상품 설명</h2><p>{product.description}</p></section>
-        <ProductQuestions key={product.productId} productId={product.productId} title={product.title} />
-        <PublicCustomerReviews key={product.productId} productId={product.productId} />
+        <ProductQuestions key={`questions-${product.productId}`} productId={product.productId} title={product.title} />
+        <PublicCustomerReviews key={`reviews-${product.productId}`} productId={product.productId} />
       </>}
   </main>;
 }
@@ -81,7 +82,7 @@ export default function ProductDetailPage() {
         return response.json();
       }).then((value: Product) => { setProduct(value); setError(undefined); })
       .catch((reason: unknown) => { if (!controller.signal.aborted) {
-        setError(reason instanceof Error ? reason.message : '상품을 불러올 수 없습니다');
+        setError(productLoadFailureMessage(reason));
       } }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [productId]);

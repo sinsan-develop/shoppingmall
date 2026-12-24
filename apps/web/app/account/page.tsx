@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { withKakaoAuthLock } from '../../lib/kakao-mock-client';
 
 type Session = { accountId: string; role: 'customer' | 'seller' | 'admin'; sellerId?: string };
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
@@ -19,6 +20,7 @@ export function AccountRoleLinks({ role }: { role: Session['role'] }) {
     <a className="secondary-button" href="/account/admin/settlement">정산 자료·완료</a>
     <a className="secondary-button" href="/account/admin/catalog">분류·판매자 등록</a>
     <a className="secondary-button" href="/account/admin/seller-applications">판매자 신청 심사</a>
+    <a className="secondary-button" href="/account/admin/deletion-requests">탈퇴 요청 확인</a>
     <a className="secondary-button" href="/account/admin/proposals">상품 요청 검토</a>
     <a className="secondary-button" href="/account/admin/shipping">배송 정책 관리</a>
     <a className="secondary-button" href="/account/admin/home">홈 전시 관리</a>
@@ -63,7 +65,7 @@ export default function AccountPage() {
     if (!apiOrigin || busy) return;
     setBusy(true);
     try {
-      const response = await fetch(`${apiOrigin}/auth/logout`, { method: 'POST', credentials: 'include' });
+      const response = await withKakaoAuthLock(()=>fetch(`${apiOrigin}/auth/logout`, { method: 'POST', credentials: 'include' }));
       if (response.ok) window.location.assign('/login');
       else setState('unavailable');
     } catch {

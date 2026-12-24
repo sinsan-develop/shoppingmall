@@ -302,7 +302,7 @@ test('customer order detail renders provisional dates, notices, and safe fixed t
   }));
   const all = `${delayed}${shipped}`;
 
-  for (const label of ['배송 진행', '잠정 예상일', '휴무일 미반영', 'DELAYED',
+  for (const label of ['배송 진행', '잠정 예상일', '휴무일 미반영', '출고 지연',
     '수확 일정 변경', '관리자가 출고일을 정정했습니다', '한진택배', 'TRACK123',
     '운송장 직접 입력', '공식 배송조회 페이지']) assert.match(all, new RegExp(label));
   assert.match(shipped,

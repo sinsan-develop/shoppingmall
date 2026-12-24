@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { claimActionLabel, claimActorRoleLabel, claimEventReasonLabel,
   claimKindLabel, claimReasonCodeLabel, claimStatusLabel } from '../../../support-claim-labels';
+import { newId } from '../../../../../lib/new-id';
 
 type Summary = { id: string; productId: string; shipmentOrderId: string;
   kind: string; reasonCode: string; status: string; createdAt: string };
-type Detail = Summary & { orderId: string; reason: string; quantity: number;
+type Detail = Summary & { version: number; orderId: string; reason: string; quantity: number;
   goodsRefundWon: number; policyVersion: number | null; decisionReason: string | null;
   messages: { id: string; authorRole: string; body: string; createdAt: string }[];
   events: { action: string; actorRole: string; reason: string; occurredAt: string }[];
@@ -185,9 +186,9 @@ export default function AdminSupportClaimsPage() {
 
   async function decide(decision: 'approve' | 'reject',reason: string) {
     if (!apiOrigin || !selected || busy) return;
-    const body = { decision,reason };
+    const body = { decision,reason,version: selected.version };
     const identity = `${selected.id}|${JSON.stringify(body)}`;
-    const key = decisionKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = decisionKeys.current.get(identity) ?? newId();
     decisionKeys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {
@@ -200,7 +201,7 @@ export default function AdminSupportClaimsPage() {
       }
       if (response.status === 404) { setMessage('요청 또는 로컬 모의 환불 환경을 확인해 주세요'); return; }
       if (response.status === 409) {
-        setMessage('결정 상태가 달라졌습니다. 상세를 다시 확인해 주세요');
+        setMessage('클레임 내용이나 결정 상태가 달라졌습니다. 상세를 다시 확인해 주세요');
         await loadDetail(selected.id).catch(() => {}); return;
       }
       if (!response.ok) {

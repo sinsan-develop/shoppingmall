@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminHomeView } from '../app/account/admin/home/page.tsx';
-import { newHomeId } from '../app/account/admin/home/ids.ts';
+import { newId } from '../lib/new-id.ts';
 import { confirmSavedDraft } from '../app/account/admin/home/save-response.ts';
 
 test('operator home editor separates draft, preview, publication and restore', () => {
@@ -64,7 +64,7 @@ test('preview counts only what customers can see now and explains scheduled or h
 });
 
 test('home editor IDs use secure random bytes without requiring randomUUID on HTTP QA', () => {
-  const id = newHomeId((bytes) => bytes.fill(0));
+  const id = newId((bytes) => bytes.fill(0));
   assert.match(id, /^00000000-0000-4000-8000-000000000000$/);
 });
 

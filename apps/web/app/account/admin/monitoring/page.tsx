@@ -18,7 +18,7 @@ type Overview = { asOf: string;
 type Props = Filters & { overview: Overview | null; busy: boolean; error: string;
   sellerError?: string;
   sellers?: { id: string; displayName: string }[];
-  onFilter: (filters: Filters) => void; onRefresh: () => void };
+  onFilter: (filters: Filters) => void };
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 const won = (value: number) => `${value.toLocaleString('ko-KR')}원`;
@@ -38,7 +38,9 @@ function ExceptionList({ title, items }: { title: string;
 }
 
 export function AdminMonitoringView({ overview, from, to, sellerId, orderStatus,
-  claimStatus, busy, error, sellerError = '', sellers = [], onFilter, onRefresh }: Props) {
+  claimStatus, busy, error, sellerError = '', sellers = [], onFilter }: Props) {
+  const sellerName = sellerId
+    ? sellers.find((seller) => seller.id === sellerId)?.displayName ?? sellerId : '전체';
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -70,7 +72,7 @@ export function AdminMonitoringView({ overview, from, to, sellerId, orderStatus,
           .map((status) => <option key={status} value={status}>{status}</option>)}
       </select></label>
       <button className="primary-button" type="submit" disabled={busy}>조회</button>
-      <button className="secondary-button" type="button" onClick={onRefresh} disabled={busy}>새로고침</button>
+      <button className="secondary-button" type="submit" disabled={busy}>새로고침</button>
       {sellerError ? <p role="status">{sellerError}</p> : null}
     </form>
     {error ? <p className="account-card" role="alert">{error}</p> : null}
@@ -78,6 +80,8 @@ export function AdminMonitoringView({ overview, from, to, sellerId, orderStatus,
     {overview ? <>
       <section className="account-card profile-card" aria-label="관제 요약">
         <h2>요약</h2>
+        <p>{`적용 조건: ${from} ~ ${to} · 판매자 ${sellerName} · 주문 상태 ${
+          orderStatus || '전체'} · 클레임 상태 ${claimStatus || '전체'}`}</p>
         <p>주문 생성 {overview.summary.orderCount}건 · 상품매출 {won(overview.summary.goodsSalesWon)}
           <small> (결제 시점, 배송비 제외·환불 차감 전)</small></p>
         <p>공개 옵션 {overview.summary.publishedOptionCount}개 · 재고 이상 {overview.summary.soldOutOptionCount}개</p>
@@ -128,7 +132,6 @@ export default function AdminMonitoringPage() {
   const today = seoulToday();
   const [filters, setFilters] = useState<Filters>({ from: today, to: today,
     sellerId: '', orderStatus: '', claimStatus: '' });
-  const [reload, setReload] = useState(0);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [sellers, setSellers] = useState<{ id: string; displayName: string }[]>([]);
   const [busy, setBusy] = useState(true);
@@ -174,8 +177,8 @@ export default function AdminMonitoringPage() {
     }
     void load();
     return () => controller.abort();
-  }, [filters, reload]);
+  }, [filters]);
   return <AdminMonitoringView key={`${filters.from}-${filters.to}-${filters.sellerId}-${filters.orderStatus}-${filters.claimStatus}`}
     {...filters} overview={overview} sellers={sellers} busy={busy} error={error} sellerError={sellerError}
-    onFilter={setFilters} onRefresh={() => setReload((value) => value + 1)} />;
+    onFilter={setFilters} />;
 }

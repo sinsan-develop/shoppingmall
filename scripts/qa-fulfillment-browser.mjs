@@ -265,10 +265,10 @@ try {
   await keyboardAndViewportEvidence('admin-corrected');
 
   await login('customer', fixture.emails[0]);
-  await customerOrder(fixture.orderIds[0], 'SHIPPED');
+  await customerOrder(fixture.orderIds[0], '출고 완료');
   await waitFor(`document.body.innerText.includes(${JSON.stringify(`QA${fixture.runId.toUpperCase()}SELLER`)})`,
     'customer sees tracking');
-  await customerOrder(fixture.orderIds[1], 'READY');
+  await customerOrder(fixture.orderIds[1], '출고 준비');
   await waitFor("document.body.innerText.includes('가상 시험 주문의 출고 상태를 정정했습니다')",
     'customer sees admin notice');
   console.info('browser: customer, seller and admin fulfillment paths PASS');

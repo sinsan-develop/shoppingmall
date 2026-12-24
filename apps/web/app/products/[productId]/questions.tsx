@@ -1,16 +1,26 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { newId } from '../../../lib/new-id';
 
 type PublicAnswer = { questionId: string; question: string; answer: string };
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 
+export function QuestionNotice({ kind }: { kind: 'login' | 'accepted' | 'blank' }) {
+  if (kind === 'blank') return <>문의 내용을 입력해 주세요</>;
+  // 새 창으로 열어 작성 중인 문의 내용이 남게 한다
+  if (kind === 'login') return <>구매자 로그인 후 문의를 등록할 수 있습니다. 로그인한 뒤 이 화면에서 다시 등록해 주세요{' '}
+    <a className="text-link" href="/login" target="_blank">로그인(새 창)</a></>;
+  return <>문의를 접수했습니다. 답변은 <a className="text-link" href="/account/customer">내 쇼핑의 내 문의</a>에서
+    확인할 수 있고, 관리자가 공개하면 이 화면에도 표시됩니다</>;
+}
+
 export function ProductQuestions({ productId,title }: { productId: string; title: string }) {
   const [answers,setAnswers] = useState<PublicAnswer[]>([]);
   const [loading,setLoading] = useState(true);
   const [busy,setBusy] = useState(false);
-  const [message,setMessage] = useState('');
+  const [message,setMessage] = useState<ReactNode>('');
   const keys = useRef(new Map<string,string>());
 
   useEffect(() => {
@@ -32,9 +42,13 @@ export function ProductQuestions({ productId,title }: { productId: string; title
     if (!apiOrigin || busy) return;
     const form = event.currentTarget;
     const text = String(new FormData(form).get('text') ?? '').trim();
-    if (!text) return;
+    if (!text) {
+      setMessage(<QuestionNotice kind="blank" />);
+      form.querySelector('textarea')?.focus();
+      return;
+    }
     const identity = `${productId}|${text}`;
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {
@@ -44,14 +58,14 @@ export function ProductQuestions({ productId,title }: { productId: string; title
         body: JSON.stringify({ productId,text }),
       });
       if (response.status === 401 || response.status === 403) {
-        setMessage('구매자 로그인 후 문의를 등록할 수 있습니다'); return;
+        setMessage(<QuestionNotice kind="login" />); return;
       }
       if (response.status === 404) { setMessage('현재 공개 상품을 확인해 주세요'); return; }
       if (response.status === 409) { setMessage('같은 요청키의 다른 문의가 있습니다'); return; }
       if (!response.ok) { setMessage('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요'); return; }
       keys.current.delete(identity);
       form.reset();
-      setMessage('문의를 접수했습니다. 판매자 답변은 관리자 공개 승인 후 표시됩니다');
+      setMessage(<QuestionNotice kind="accepted" />);
     } catch { setMessage('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요'); }
     finally { setBusy(false); }
   }
