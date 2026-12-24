@@ -1,6 +1,6 @@
 # 고객 앱 개발 확인 안내
 
-현재 상태는 S7 진행 중이다. Android 개발 APK 설치·핵심 화면·모의 구매·기기 내 모의 알림은 확인했다. Metro 없는 release 시험본은 에뮬레이터에서 확인했다. 실기기·실제 메일/HTTPS/PG/원격 푸시 인수 완료는 아니다. 기능별 근거와 정확한 APK/JS commit은 `WORK_STATUS.md`를 따른다.
+현재 상태는 S7 진행 중이다. Android 개발 APK 설치·핵심 화면·모의 구매·기기 내 모의 알림은 확인했다. Metro 없는 내부용 release APK는 에뮬레이터에서 확인했다. 실기기·실제 메일/HTTPS/PG/원격 푸시 인수 완료는 아니다. 기능별 근거와 정확한 APK/JS commit은 `WORK_STATUS.md`를 따른다.
 
 ## 연결 설정
 

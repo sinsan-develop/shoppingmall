@@ -119,6 +119,9 @@ const signedIn = () => until((nodes) => nodes.some(isButton('로그아웃')), 's
 const metroOff = () => new Promise((resolve, reject) => { const socket = net.connect(8081, '127.0.0.1', () => { socket.destroy(); reject(new Error('Metro port is open')); }); socket.on('error', () => resolve()); });
 const orderRow = () => JSON.parse(sql(`SELECT row_to_json(o) FROM (SELECT id,status,payable_won AS won FROM checkout_orders ORDER BY created_at DESC LIMIT 1) o;`) || 'null');
 
+// 분류 목록이 늦게 오면 '검색' 버튼이 밀려 다른 분류가 눌리므로, 다 불러온 뒤에 누른다
+const search = async () => { await press('상품'); await until((nodes) => !nodes.some(({ text }) => text.includes('불러오는 중')), 'categories'); await wait(500); await press('검색'); };
+
 const steps = {
   // 1. 배포할 그 파일을 새로 설치하고, 개발 서버와 포트 연결 없이 첫 화면이 열린다
   async install() {
@@ -132,12 +135,12 @@ const steps = {
   },
   // 2. 격리 서버의 상품을 보여 주고 로그인한다
   async browse() {
-    await press('상품'); await press('검색'); await find(isButton('qa-a0070007-고추 상세'), 'product'); shot('products');
+    await search(); await find(isButton('qa-a0070007-고추 상세'), 'product'); shot('products');
     await signIn(); shot('signed-in');
   },
   // 3. 앱 화면으로 상품을 담아 주문을 만들고, 모의 결제 버튼은 어디에도 없다
   async order() {
-    await ready(); await press('상품'); await press('검색'); await press('qa-a0070007-고추 상세');
+    await ready(); await search(); await press('qa-a0070007-고추 상세');
     const option = await find(({ label, type }) => label.endsWith(' 담기') && type !== 'android.widget.EditText', 'add to cart'); await press(option.label);
     await press('장바구니'); await press('재고 예약'); await press('주문 생성'); await says('PENDING_PAYMENT');
     seen.order = orderRow(); assert.equal(seen.order.status, 'PENDING_PAYMENT');
@@ -164,7 +167,7 @@ const steps = {
   // 6. 서버가 멈추면 멈추거나 꺼지지 않고 연결 실패를 알리고, 서버가 돌아오면 다시 된다
   async down() {
     await ready(); ssh(`docker stop -t 2 ${box}-api`);
-    try { await press('상품'); await press('검색'); await says('연결하지 못했습니다', 60000); shot('server-down'); } finally { ssh(`docker start ${box}-api`); }
+    try { await search(); await says('연결하지 못했습니다', 60000); shot('server-down'); } finally { ssh(`docker start ${box}-api`); }
     const url = `${info.apiOrigin}/ready`; const end = Date.now() + 60000;
     for (;;) { if ((await fetch(url).catch(() => undefined))?.ok) break; assert.ok(Date.now() < end, 'api back'); await wait(500); }
     await press('검색'); await find(isButton('qa-a0070007-고추 상세'), 'product again');
@@ -178,7 +181,7 @@ const steps = {
     try {
       // 동기 실행은 이 프로세스의 대조 서버까지 멈추므로 이 요청만 비동기로 보낸다
       assert.match((await promisify(execFile)(adbPath, ['-s', device, 'shell', `printf 'GET /control HTTP/1.0\r\n\r\n' | nc -w 5 10.0.2.2 9096`])).stdout, /200/); assert.deepEqual(hits, ['/control']);
-      stub(`${info.apiOrigin}/arrived`); await wait(1500); await press('상품'); await press('검색'); await wait(1500); assert.match(ssh(`docker logs ${box}-stub`), /\/arrived/);
+      stub(`${info.apiOrigin}/arrived`); await wait(1500); await search(); await wait(1500); assert.match(ssh(`docker logs ${box}-stub`), /\/arrived/);
       stub('http://10.0.2.2:9096/blocked'); await wait(1500); adb('logcat', '-c'); await press('검색'); await says('연결하지 못했습니다', 60000); await wait(1500); shot('other-http');
       seen.redirects = ssh(`docker logs ${box}-stub`).split('\n').length; assert.ok(seen.redirects > 0); assert.deepEqual(hits, ['/control']);
     } finally { ssh(`docker rm -f ${box}-stub >/dev/null 2>&1; docker start ${box}-api`); other.close(); other.closeAllConnections(); }
