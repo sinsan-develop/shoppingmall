@@ -1,6 +1,6 @@
 # 고객 앱 개발 확인 안내
 
-현재 상태는 S7 진행 중이다. Android 개발 APK 설치·핵심 화면·모의 구매·기기 내 모의 알림은 확인했다. 배포용 release·실기기·실제 메일/HTTPS/PG/원격 푸시 인수 완료는 아니다. 기능별 근거와 정확한 APK/JS commit은 `WORK_STATUS.md`를 따른다.
+현재 상태는 S7 진행 중이다. Android 개발 APK 설치·핵심 화면·모의 구매·기기 내 모의 알림은 확인했다. Metro 없는 release 시험본은 에뮬레이터에서 확인했다. 실기기·실제 메일/HTTPS/PG/원격 푸시 인수 완료는 아니다. 기능별 근거와 정확한 APK/JS commit은 `WORK_STATUS.md`를 따른다.
 
 ## 연결 설정
 
@@ -10,7 +10,24 @@
 - `EXPO_PUBLIC_ENABLE_MOCK_PAYMENT=1`은 모의 버튼 표시 설정일 뿐 서버 권한이 아니다. 서버가 기존 loopback/development mock 경계를 허용한 격리 환경에서만 실제 모의 요청이 처리된다. 현재 공개 WSL 개발 실행은 PAYMENT_MODE=disabled이므로 이 설정으로 결제를 활성화할 수 없다.
 - `EXPO_PUBLIC_ENABLE_MOCK_NOTIFICATIONS=1`과 개발 빌드가 함께 있을 때만 개인정보 없는 기기 내 모의 알림 버튼이 보인다. 서버 주문 사건의 원격 푸시가 아니며 토큰 발급·기기등록·외부 전송은 구현하지 않았다. 이 설정은 권한을 자동 요청하지 않는다.
 - 원격 푸시 기기 등록에는 `EXPO_PUBLIC_EAS_PROJECT_ID`(Expo 프로젝트 UUID)와 Android Firebase 설정이 필요하다. 둘 중 하나라도 없으면 앱이 설정이 없다고 알리고 서버에 등록하지 않는다. 서버 설정은 [개발 환경](DEVELOPMENT_ENVIRONMENT.md)을 따른다.
-- 현재 보존 APK는 x86_64 debug 개발판으로 실행할 때 해당 commit의 Metro가 필요하다. 일반 Android 휴대폰에 바로 설치하는 release 배포판으로 안내하지 않는다. 새 native SDK/config 변경 후에는 이전 APK에 JS만 갱신해서 native 검증을 대신하지 않는다.
+- 개발 중 화면을 바로 고쳐 보는 debug APK는 해당 commit의 Metro가 필요하다. Metro 없이 쓰는 APK는 아래 「단독 실행 개발 배포판」으로 만든다. 새 native SDK/config 변경 후에는 이전 APK에 JS만 갱신해서 native 검증을 대신하지 않는다.
+
+## 단독 실행 개발 배포판 (Metro 없이 실행)
+
+내부 시험용 APK다. 공개된 개발용 키로 서명하므로 Google Play나 외부에 배포하지 않는다. 근거와 경계는 [계약](design/S7_STANDALONE_APK_CONTRACT_PROPOSAL.md)을 따른다.
+
+- **만들기**: 변경을 모두 커밋한 뒤 `JAVA_HOME`과 `ANDROID_HOME`을 설정하고 실행한다. `--work`에는 아직 없는 짧은 경로를 준다. Windows에서 경로가 길면 native 빌드가 실패한다.
+
+  ```powershell
+  node scripts/build-standalone-apk.mjs --api-origin http://172.27.253.53:9092 --web-origin http://172.27.253.53:9091 --work D:/tmp/owoolapk --out D:/tmp/owoolmall-release
+  ```
+
+- **결과**: `owoolmall-dev-<버전>-<빌드 번호>.apk`와 같은 이름의 `.json`이 나온다. `.json`에는 commit, 서버 주소, SHA-256, 서명 지문, 권한이 있다. APK가 계약과 다르면 결과 파일을 만들지 않고 멈춘다. `--allow-dirty`는 커밋 전 시험에만 쓰며 `uncommittedChanges: true`로 표시된다. 이 표시가 있는 APK는 배포하지 않는다.
+- **설치·교체**: `adb -s <기기> install -r <apk>`. 새로 나눠 줄 때마다 `apps/mobile/app.json`의 `versionCode`를 1 올린다. 번호가 낮은 APK로는 교체되지 않는다.
+- **제거**: `adb -s <기기> uninstall kr.owool.mall.dev`. debug APK와 앱 ID·서명이 같아 서로 교체되며, 제거하면 로그인 상태도 지워진다.
+- **서버 주소**: APK 안에 들어 있어 설치 후에는 바꿀 수 없다. 주소가 바뀌면 다시 만든다. `172.27.253.53`은 WSL 내부 주소라 이 PC와 그 에뮬레이터에서만 접속된다. 다른 휴대폰은 접속할 수 없고, WSL을 다시 시작하면 주소가 바뀔 수 있다.
+- **HTTP**: 빌드에 넣은 서버(호스트)만 HTTP를 허용하고 다른 HTTP 주소는 막는다. Android 설정은 호스트 단위라 같은 호스트의 다른 포트는 구분하지 못한다. 서버가 HTTPS면 HTTP를 전혀 허용하지 않는다.
+- **꺼진 기능**: 모의 결제, PG·카카오 모의 화면, 기기 내 모의 알림 버튼은 설정이 있어도 나오지 않는다.
 
 ## 구현된 화면 확인 순서
 

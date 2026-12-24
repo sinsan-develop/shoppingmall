@@ -69,6 +69,6 @@ test('푸시에 필요한 네 권한만 차단에서 빠진다', async () => {
   const blocked = expo.android.blockedPermissions;
   for (const name of ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.WAKE_LOCK', 'android.permission.RECEIVE_BOOT_COMPLETED',
     'com.google.android.c2dm.permission.RECEIVE']) assert.equal(blocked.includes(name), false, name);
-  assert.equal(blocked.length, 17); assert.ok(blocked.includes('com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE'));
+  assert.equal(blocked.length, 20); assert.ok(blocked.includes('com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE'));
   assert.equal(blocked.filter((name) => /badge|BADGE|SHORTCUT|UPDATE_COUNT|SETTINGS/.test(name)).length, 16);
 });

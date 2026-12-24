@@ -4,6 +4,7 @@ import { randomUUID } from 'expo-crypto';
 import CustomerApp from './src/CustomerApp';
 import { CustomerApi } from './src/customer-api';
 import { pickAttachment } from './src/attachment-picker';
+import { enableMockPayment } from './src/mock-payment';
 import { deviceNotifications, enableMockNotifications } from './src/device-notifications';
 import { devicePush } from './src/device-push';
 import { createKakaoMockBridge,enableKakaoMock } from './src/kakao-mock-bridge';
@@ -23,5 +24,5 @@ export default function App() {
   return <CustomerApp api={api} imageOrigin={apiOrigin} pickAttachment={pickAttachment}
     kakaoMock={kakaoMock} pgMock={pgMock}
     push={devicePush} notifications={deviceNotifications} enableMockNotifications={enableMockNotifications}
-    enableMockPayment={process.env.EXPO_PUBLIC_ENABLE_MOCK_PAYMENT === '1'} />;
+    enableMockPayment={enableMockPayment} />;
 }
