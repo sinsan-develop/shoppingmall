@@ -6,6 +6,8 @@ import AccountRequest from './AccountRequest';
 import DeletionRequest from './DeletionRequest';
 import CatalogHome from './CatalogHome';
 import DeviceNotificationPanel from './DeviceNotificationPanel';
+import PushDevicePanel from './PushDevicePanel';
+import type { DevicePush, NoticeScreen } from './device-push-core';
 import { KakaoMockLogin } from './KakaoMockLogin';
 import type { DeviceNotifications } from './device-notifications-core';
 import { CustomerApi, CustomerApiError, type Address, type AddressInput, type CartItem, type Order,
@@ -49,13 +51,15 @@ function Field({ label, value, onChange, secret = false, numeric = false, disabl
     autoCorrect={false} keyboardType={numeric ? 'number-pad' : 'default'} style={styles.input} /></View>;
 }
 
-export default function CustomerApp({ api, enableMockPayment = false, imageOrigin, pickAttachment, notifications, enableMockNotifications = false, kakaoMock }: {
+export default function CustomerApp({ api, enableMockPayment = false, imageOrigin, pickAttachment, notifications, enableMockNotifications = false, kakaoMock, push }: {
   api: CustomerApi; enableMockPayment?: boolean; imageOrigin?: string; pickAttachment?: PickAttachment;
   notifications?: DeviceNotifications; enableMockNotifications?: boolean;
-  kakaoMock?: import('./kakao-mock-bridge').KakaoMockBridge;
+  kakaoMock?: import('./kakao-mock-bridge').KakaoMockBridge; push?: DevicePush;
 }) {
   const [screen, setScreen] = useState<Screen>('products');
   const [signedIn, setSignedIn] = useState(false);
+  const [noticeScreen, setNoticeScreen] = useState<NoticeScreen>();
+  useEffect(() => push?.onOpen(setNoticeScreen), [push]);
   const authGeneration = useRef(0);
   const cancelKakao=useRef<(()=>Promise<void>)|undefined>(undefined);
   const kakaoReady=useCallback((cancel:(()=>Promise<void>)|undefined)=>{cancelKakao.current=cancel;},[]);
@@ -223,6 +227,11 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
       if (next === 'engagement') { setFavorites(undefined); setRestocks(undefined); await loadEngagement(); }
     });
   }
+  // 누른 알림의 화면은 로그인 확인과 진행 중인 조회가 끝난 뒤에 연다.
+  useEffect(() => {
+    if (!noticeScreen || !signedIn || busy) return;
+    setNoticeScreen(undefined); navigate(noticeScreen);
+  });
   async function chooseHome(target: HomeTarget) {
     if (target.type === 'home') { setHome(undefined); setHome(await api.home()); return; }
     if (target.type === 'product') { await openProduct(target.id); return; }
@@ -662,19 +671,17 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         {editingAddressId ? null : <><Text style={styles.heading}>새 배송지</Text>{addressForm}</>}
         <DeletionRequest api={api} busy={busy} run={run} />
         <Text style={styles.heading}>수신 동의 설정</Text>
-        {preferences ? (['marketingEmail', 'marketingSms'] as const).map((field, i) => <View key={field} style={styles.row}>
-          <Text>{['이메일 수신 동의', '문자 수신 동의'][i]}</Text><Switch accessibilityLabel={['이메일 수신 동의', '문자 수신 동의'][i]}
+        {preferences ? (['marketingEmail', 'marketingSms', 'push'] as const).map((field, i) => <View key={field} style={styles.row}>
+          <Text>{['이메일 수신 동의', '문자 수신 동의', '푸시 수신 동의'][i]}</Text><Switch accessibilityLabel={['이메일 수신 동의', '문자 수신 동의', '푸시 수신 동의'][i]}
             value={preferences[field]} disabled={busy} onValueChange={value => setPreferences({ ...preferences, [field]: value })} />
         </View>) : busy ? null : <><Text>수신 설정을 불러오지 못했습니다. 저장된 동의는 그대로입니다.</Text>
           <Button label="수신 설정 다시 불러오기" disabled={busy} onPress={() => void run(async () => setPreferences(await api.preferences()))} /></>}
+        {preferences ? <Button label="수신 설정 저장" disabled={busy} onPress={() => void run(async () => {
+          await api.savePreferences(preferences); setMessage('서버 수신 설정을 저장했습니다. 실제 발송 시험은 아닙니다.');
+        })} /> : null}
         {notifications ? <DeviceNotificationPanel notifications={notifications} enableMock={enableMockNotifications} /> :
           <Text>기기 푸시 권한·실제 수신은 미확인입니다. 주문·내 문의에서 결과를 직접 확인하세요.</Text>}
-        {preferences ? <>
-          <Button label="푸시 수신 동의 해제" disabled={busy || !preferences.push} onPress={() => setPreferences({ ...preferences, push: false })} />
-          <Button label="수신 설정 저장" disabled={busy} onPress={() => void run(async () => {
-            await api.savePreferences(preferences); setMessage('서버 수신 설정을 저장했습니다. 실제 발송 시험은 아닙니다.');
-          })} />
-        </> : null}
+        {push ? <PushDevicePanel api={api} push={push} /> : null}
       </> : null}
       {screen === 'questions' ? <>
         <Text style={styles.heading}>내 상품 문의</Text>

@@ -28,6 +28,8 @@ export type AddressInput = { label: string; recipientName: string; phone: string
   line1: string; line2: string; isDefault: boolean };
 export type Address = AddressInput & { id: string };
 export type Preferences = { marketingEmail: boolean; marketingSms: boolean; push: boolean };
+export type PushDevices = { available: boolean; devices: { id: string; provider: string; platform: string;
+  registeredAt: string; current: boolean }[] };
 export type Order = { id: string; status: string; payableWon: number; expiresAt: string;
   shipments: { id: string; status: string; payableWon: number;
     lines: { optionId: string; productName: string; optionName: string; quantity: number; claimAvailableQuantity: number }[];
@@ -273,6 +275,11 @@ export class CustomerApi {
   }
   preferences() { return this.request<Preferences>('/customer/preferences'); }
   savePreferences(input: Preferences) { return this.request('/customer/preferences', 'PUT', input); }
+  pushDevices() { return this.request<PushDevices>('/customer/push-devices'); }
+  registerPushDevice(installationId: string, token: string) {
+    return this.request<{ id: string }>('/customer/push-devices', 'POST', { provider: 'expo', platform: 'android', installationId, token });
+  }
+  removePushDevice(id: string) { return this.request<{ id: string }>(`/customer/push-devices/${encodeURIComponent(id)}`, 'DELETE'); }
   questions(cursor = '') { return this.request<Page<Question>>(`/customer/support/questions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`); }
   question(id: string) { return this.request<Question>(`/customer/support/questions/${encodeURIComponent(id)}`); }
   async askQuestion(productId: string, text: string) {

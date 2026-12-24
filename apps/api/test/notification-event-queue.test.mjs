@@ -12,7 +12,7 @@ test('one source event reads verified facts and enqueues chosen work on the same
     calls.push({ sql,params });
     return calls.length === 1
       ? { rows:[{ validSource:true }] } : calls.length === 2
-        ? { rows:[{ verifiedEmail:true,verifiedPhone:false,pushConsent:false }] }
+        ? { rows:[{ verifiedEmail:true,verifiedPhone:false,pushConsent:false,registeredDevice:false }] }
         : { rows:[{ id:jobId }] };
   } };
   assert.deepEqual(await queueNotificationEvent(client,
@@ -30,7 +30,7 @@ test('no outbound route creates no job while retaining app status fallback', asy
   const client = { async query() {
     queries++;
     return queries === 1 ? { rows:[{ validSource:true }] } :
-      { rows:[{ verifiedEmail:false,verifiedPhone:false,pushConsent:false }] };
+      { rows:[{ verifiedEmail:false,verifiedPhone:false,pushConsent:false,registeredDevice:false }] };
   } };
   assert.deepEqual(await queueNotificationEvent(client,
     { kind:'payment_declined',accountId,sourceEventId }),[]);

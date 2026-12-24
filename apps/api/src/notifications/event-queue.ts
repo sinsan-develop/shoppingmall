@@ -40,12 +40,12 @@ export async function isNotificationSourceValid(client: PoolClient,intent:
 }
 
 /** The source event's caller owns the transaction, so rollback also removes its jobs. */
-export async function queueNotificationEvent(client: PoolClient,event: unknown,
-  registeredDevice = false): Promise<string[]> {
+export async function queueNotificationEvent(client: PoolClient,event: unknown):
+  Promise<string[]> {
   const intent = notificationIntentForEvent(event);
   if (!intent) return [];
   if (!await isNotificationSourceValid(client,intent))
     throw new Error('Notification source unavailable');
-  const channels = await resolveNotificationChannels(client,intent.accountId,registeredDevice);
+  const channels = await resolveNotificationChannels(client,intent.accountId);
   return enqueueNotificationJobs(client,planNotificationJobs(intent,channels));
 }

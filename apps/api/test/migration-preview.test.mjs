@@ -45,5 +45,5 @@ test('checked-out historical SQL keeps the hashes already applied to the shared 
   ];
   const migrations = readMigrationFiles({ migrationsFolder });
   assert.deepEqual(migrations.slice(0, expected.length).map((item) => item.hash), expected);
-  assert.equal(migrations.length, 28, '0027 must append to immutable 0000~0026');
+  assert.equal(migrations.length, 29, '0028 must append to immutable 0000~0027');
 });

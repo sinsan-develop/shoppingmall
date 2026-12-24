@@ -55,7 +55,7 @@ export default function DeviceNotificationPanel({ notifications, enableMock = fa
       undetermined: '아직 요청하지 않음', granted: '허용됨', denied: '거부됨', blocked: '거부됨 · Android 설정에서 변경 필요',
       unsupported: 'Android 전용 기능',
     }[permission]}</Text>
-    <Text>OS 권한은 서버 수신 동의와 별개입니다. 실제 푸시 연결은 미구현이며 주문·내 문의에서 결과를 직접 확인하세요.</Text>
+    <Text>OS 권한은 서버 수신 동의와 별개입니다. 실제 푸시 수신은 아직 확인되지 않았으니 주문·내 문의에서 결과를 직접 확인하세요.</Text>
     {button('Android 알림 권한 요청', 'permission', permission === 'unsupported' || permission === 'blocked' || permission === 'granted')}
     {button('기기 알림 상태 다시 확인', 'read')}
     {enableMock ? <>

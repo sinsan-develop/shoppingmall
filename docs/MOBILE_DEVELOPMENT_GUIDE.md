@@ -9,6 +9,7 @@
 - 두 공개 설정에는 비밀번호·토큰·DB URL을 넣지 않는다. 세션은 기존 HttpOnly cookie 경로를 사용한다. Android에서 로그인·재시작 후 세션 복원·본인 조회·로그아웃을 확인했으며 새 인증정보 저장 수단은 추가하지 않았다.
 - `EXPO_PUBLIC_ENABLE_MOCK_PAYMENT=1`은 모의 버튼 표시 설정일 뿐 서버 권한이 아니다. 서버가 기존 loopback/development mock 경계를 허용한 격리 환경에서만 실제 모의 요청이 처리된다. 현재 공개 WSL 개발 실행은 PAYMENT_MODE=disabled이므로 이 설정으로 결제를 활성화할 수 없다.
 - `EXPO_PUBLIC_ENABLE_MOCK_NOTIFICATIONS=1`과 개발 빌드가 함께 있을 때만 개인정보 없는 기기 내 모의 알림 버튼이 보인다. 서버 주문 사건의 원격 푸시가 아니며 토큰 발급·기기등록·외부 전송은 구현하지 않았다. 이 설정은 권한을 자동 요청하지 않는다.
+- 원격 푸시 기기 등록에는 `EXPO_PUBLIC_EAS_PROJECT_ID`(Expo 프로젝트 UUID)와 Android Firebase 설정이 필요하다. 둘 중 하나라도 없으면 앱이 설정이 없다고 알리고 서버에 등록하지 않는다. 서버 설정은 [개발 환경](DEVELOPMENT_ENVIRONMENT.md)을 따른다.
 - 현재 보존 APK는 x86_64 debug 개발판으로 실행할 때 해당 commit의 Metro가 필요하다. 일반 Android 휴대폰에 바로 설치하는 release 배포판으로 안내하지 않는다. 새 native SDK/config 변경 후에는 이전 APK에 JS만 갱신해서 native 검증을 대신하지 않는다.
 
 ## 구현된 화면 확인 순서

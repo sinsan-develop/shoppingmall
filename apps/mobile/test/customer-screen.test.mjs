@@ -1232,3 +1232,72 @@ test('pagination keeps applied search distinct from an unsubmitted draft', async
   const query = new URL(requests.at(-1)[0], 'http://qa.test').searchParams;
   assert.equal(query.get('q'), '');
 });
+
+const deviceId = '55555555-5555-4555-8555-555555555555';
+const pushItem = (change = {}) => ({ id: deviceId, provider: 'expo', platform: 'android', registeredAt: '2026-12-24T00:00:00.000Z', current: true, ...change });
+async function pushScreen(t, { devices = [], available = true, acquire = async () => ({ installationId: key, token: 'ExponentPushToken[test-only_abcdefghij]' }),
+  status = {}, preferences } = {}) {
+  const lists = { '/customer/push-devices': { available, devices }, ...(preferences ? { '/customer/preferences': preferences } : {}) };
+  let open;
+  const push = { acquire, onOpen: (listener) => { open = listener; return () => { open = undefined; }; } };
+  const view = await ready(t, { '/auth/me': 200, ...status }, lists, { push });
+  await until(() => button(view.tree, '배송지·알림')?.props.disabled === false && button(view.tree, '로그아웃'));
+  await act(async () => button(view.tree, '배송지·알림').props.onPress());
+  await until(() => text(view.tree).includes('이 기기 푸시 등록 ·') && !text(view.tree).includes('확인 중') && button(view.tree, '배송지 저장')?.props.disabled === false);
+  const sent = (method) => view.requests.filter(([url, used]) => url.startsWith('/customer/push-devices') && used === method);
+  return { ...view, lists, sent, opened: (screen) => act(async () => open(screen)), press: (label) => act(async () => button(view.tree, label).props.onPress()) };
+}
+
+test('기기 푸시는 고객이 누를 때만 등록하고 상태와 해제를 보여 준다', async (t) => {
+  const { tree, lists, sent, press } = await pushScreen(t);
+  assert.ok(text(tree).includes('이 기기 푸시 등록 · 등록 안 됨')); assert.equal(sent('POST').length, 0);
+  lists['/customer/push-devices'].devices.push(pushItem());
+  await press('이 기기 등록'); await until(() => text(tree).includes('이 기기를 등록했습니다.'));
+  assert.deepEqual(sent('POST')[0][2], { provider: 'expo', platform: 'android', installationId: key, token: 'ExponentPushToken[test-only_abcdefghij]' });
+  assert.ok(text(tree).includes('이 기기 푸시 등록 · 등록됨')); assert.ok(!text(tree).includes('ExponentPushToken')); assert.equal(button(tree, '이 기기 등록'), undefined);
+  lists['/customer/push-devices'].devices.length = 0; lists[`/customer/push-devices/${deviceId}`] = { id: deviceId };
+  await press('이 기기 등록 해제'); await until(() => text(tree).includes('기기 등록을 해제했습니다.'));
+  assert.equal(sent('DELETE').length, 1); assert.ok(text(tree).includes('이 기기 푸시 등록 · 등록 안 됨'));
+});
+
+test('설정 부족·권한 없음·받기 실패를 구분하고 서버에 보내지 않는다', async (t) => {
+  let reason = 'setup_required';
+  const { tree, sent, press } = await pushScreen(t, { acquire: async () => { throw Error(reason); } });
+  for (const [code, words] of [['setup_required', '푸시 연결 설정이 없어'], ['permission_required', 'Android 알림 권한을 먼저'], ['token_unavailable', '푸시 정보를 받지 못했습니다']]) {
+    reason = code; await press('이 기기 등록'); await until(() => text(tree).includes(words));
+  }
+  assert.equal(sent('POST').length, 0);
+});
+
+test('서버 설정이 없거나 조회에 실패하면 등록됨이나 빈 상태로 보이지 않는다', async (t) => {
+  const off = await pushScreen(t, { available: false });
+  assert.ok(text(off.tree).includes('서버의 푸시 등록 기능이 꺼져 있습니다')); assert.equal(button(off.tree, '이 기기 등록'), undefined);
+  const down = await pushScreen(t, { status: { '/customer/push-devices': 503 } });
+  assert.ok(text(down.tree).includes('이 기기 푸시 등록 · 확인하지 못함')); assert.equal(button(down.tree, '이 기기 등록'), undefined);
+  down.status['/customer/push-devices'] = 200; await down.press('등록 상태 다시 확인'); await until(() => text(down.tree).includes('등록 안 됨'));
+});
+
+test('다른 계정에 등록된 기기는 이유를 알리고, 다른 로그인의 기기도 해제할 수 있다', async (t) => {
+  const { tree, lists, status, press, sent } = await pushScreen(t, { devices: [pushItem({ current: false })] });
+  assert.ok(text(tree).includes('다른 로그인에 등록된 기기 1대')); lists[`/customer/push-devices/${deviceId}`] = { id: deviceId };
+  status['/customer/push-devices'] = 409; await press('이 기기 등록'); await until(() => text(tree).includes('다른 계정에 등록된 기기입니다.'));
+  status['/customer/push-devices'] = 200; await press('등록 상태 다시 확인'); await until(() => button(tree, '다른 기기 1 등록 해제'));
+  lists['/customer/push-devices'].devices.length = 0; await press('다른 기기 1 등록 해제'); await until(() => text(tree).includes('기기 등록을 해제했습니다.'));
+  assert.equal(sent('DELETE').length, 1);
+});
+
+test('앱에서 푸시 동의를 켜고 끄되 저장 전에는 바뀌지 않고 기기 등록과 따로 둔다', async (t) => {
+  const { tree, requests, press, sent } = await pushScreen(t, { preferences: { marketingEmail: true, marketingSms: false, push: false } });
+  const consent = () => tree.root.findAllByType('Switch').find((item) => item.props.accessibilityLabel === '푸시 수신 동의');
+  assert.equal(consent().props.value, false); await act(async () => consent().props.onValueChange(true));
+  assert.equal(requests.filter(([url, method]) => url === '/customer/preferences' && method === 'PUT').length, 0);
+  await press('수신 설정 저장'); await until(() => text(tree).includes('서버 수신 설정을 저장했습니다.'));
+  assert.deepEqual(requests.find(([url, method]) => url === '/customer/preferences' && method === 'PUT')[2], { marketingEmail: true, marketingSms: false, push: true });
+  assert.equal(sent('POST').length, 0);
+});
+
+test('알림을 누르면 주문 화면을 연다', async (t) => {
+  const { tree, lists, opened, requests } = await pushScreen(t); lists['/customer/checkout/orders?status=PAID&limit=20'] = { items: [], nextCursor: null };
+  await opened('orders'); await until(() => requests.some(([url]) => url.startsWith('/customer/checkout/orders')));
+  assert.ok(!text(tree).includes('이 기기 푸시 등록'));
+});
