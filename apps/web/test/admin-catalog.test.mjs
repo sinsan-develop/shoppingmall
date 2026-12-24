@@ -21,6 +21,8 @@ test('admin view separates product major/minor and seller category/seller regist
   for (const label of ['대분류 등록', '소분류 등록', '판매자 분류 등록', '판매자 등록', '과일', '베리', '농가']) {
     assert.match(html, new RegExp(label));
   }
+  // 공동출고 담당 지정과 프로모션 대상에 적는 번호를 여기서 확인한다
+  assert.match(html.replaceAll('<!-- -->', ''), /판매자 번호 seller-1/);
   assert.match(html, /<select[^>]+name="parentId"/);
   assert.match(html, /<select[^>]+name="categoryId"/);
 });

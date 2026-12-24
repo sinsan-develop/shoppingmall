@@ -67,7 +67,7 @@ export function AdminCatalogView({ majors, minors, sellerCategories, sellers, bu
       {sellerCategories.length === 0 ? <p>등록된 판매자 분류가 없습니다</p> : <ul className="catalog-list">{sellerCategories.map((category) =>
         <li key={category.id}><strong>{category.name}</strong>
           <ul>{sellers.filter((seller) => seller.categoryId === category.id).map((seller) =>
-            <li key={seller.id}>{seller.displayName}</li>)}</ul>
+            <li key={seller.id}>{seller.displayName}<br /><small>판매자 번호 {seller.id}</small></li>)}</ul>
         </li>)}</ul>}
     </section>
   </div>;

@@ -121,6 +121,7 @@ export default function OrderSupport({ api, order, busy, run, pickAttachment }: 
     {claim ? <View><Text>클레임 {claimStatusName(claim.status)}</Text>
       <Text>{`${claim.productName} ${claim.optionName} · ${claimKindName(claim.kind)} ${claim.quantity}개 · ${claimReasonName(claim.reasonCode)} · ${claim.reason}`}</Text>
       <Text>심사 사유 {claim.decisionReason ?? '미등록'}</Text>
+      {claim.goodsRefundWon > 0 ? <Text>{`${claim.status === 'REFUNDED' ? '환불 금액' : '환불 예정 금액'} ${claim.goodsRefundWon.toLocaleString('ko-KR')}원`}</Text> : null}
       {claim.messages.map(message => <Text key={message.id}>{authorName(message.authorRole)} · {message.body}</Text>)}
       {claim.events.map((event, i) => <Text key={i}>{claimActionName(event.action)} · {koreaTime(event.occurredAt)}</Text>)}
       {['REQUESTED', 'SELLER_REPLIED'].includes(claim.status) ? <AttachmentPanel key={claim.id} api={api} kind="claim" targetId={claim.id}

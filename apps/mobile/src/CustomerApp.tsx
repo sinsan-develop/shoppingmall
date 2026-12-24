@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import OrderSupport from './OrderSupport';
-import { koreaTime, maskedPhone } from './korean';
+import { authorName, koreaTime, maskedPhone, paymentStatusName, questionStatusName, reservationStatusName } from './korean';
 import AccountRequest from './AccountRequest';
 import DeletionRequest from './DeletionRequest';
 import CatalogHome from './CatalogHome';
@@ -11,7 +11,7 @@ import type { DevicePush, NoticeScreen } from './device-push-core';
 import { usePgMock } from './use-pg-mock';
 import { KakaoMockLogin } from './KakaoMockLogin';
 import type { DeviceNotifications } from './device-notifications-core';
-import { CustomerApi, CustomerApiError, type Address, type AddressInput, type CartItem, type Order,
+import { CustomerApi, CustomerApiError, type Address, type AddressInput, type CartItem, type Order, type OrderSummary,
   type Preferences, type Product, type ProductSummary, type Question, type Quote, type Reservation,
   type Favorite, type RestockSubscription, type CouponSelector, type HeldCoupon, type PromotionQuote, type OrderInput,
   type RefundCase, type RefundInput, type PickAttachment, type ProductFilters, type CatalogCategory, type CatalogSeller,
@@ -24,6 +24,8 @@ const fulfillmentNames: Record<string, string> = { READY: '출고 준비', PACKI
 const refundNames: Record<string, string> = { REQUESTED: '요청 접수', APPROVED: '환불 승인', PROCESSING: '환불 처리 중',
   REFUNDED: '환불 완료', REJECTED: '요청 반려', REVIEW_REQUIRED: '운영자 확인 필요' };
 const sortNames = { latest: '최신순', price_asc: '낮은 가격순', price_desc: '높은 가격순' };
+const orderLabel = ({ productSummary, createdAt, payableWon }: OrderSummary) => `${productSummary.productName} ${productSummary.optionName}${
+  productSummary.lineCount > 1 ? ` 외 ${productSummary.lineCount - 1}개 품목` : ''} · ${koreaTime(createdAt)} · ${won(payableWon)}`;
 type Screen = 'home' | 'event' | 'products' | 'product' | 'login' | 'signup' | 'reset' | 'cart' | 'orders' | 'profile' | 'questions' | 'engagement';
 type AddressText = Omit<AddressInput, 'isDefault'>;
 const initialAddress: AddressText = { label: '', recipientName: '', phone: '', postalCode: '', line1: '', line2: '' };
@@ -112,7 +114,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   });
   const clearPg = pg.invalidate;
   const [viewedOrder, setViewedOrder] = useState<Order>();
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [orderCursor, setOrderCursor] = useState<string | null>(null);
   const [lookupId, setLookupId] = useState('');
   const [preferences, setPreferences] = useState<Preferences>();
@@ -353,6 +355,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
     await loadCart();
   }
   const activeReservation = reservation?.status === 'ACTIVE';
+  const bundle = (key: string) => `발송 묶음 ${(quote?.shipments.findIndex(item => item.key === key) ?? -1) + 1}`;
   const canOrder = activeReservation && Date.parse(reservation.expiresAt) > Date.now() &&
     Boolean(addressId) && payable !== undefined && !order;
 
@@ -487,7 +490,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         </View>)}
         {quote ? <View style={styles.card}><Text>서버 견적 상품 {won(quote.goodsWon)} · 배송 {won(quote.shippingWon)}</Text>
           <Text style={styles.heading}>합계 {won(quote.totalWon)}</Text>
-          {quote.shipments.map(shipment => <Text key={shipment.key}>발송 주문 {shipment.key} · 상품 {won(shipment.goodsWon)} · 배송 {won(shipment.shippingWon)}</Text>)}
+          {quote.shipments.map(shipment => <Text key={shipment.key}>{bundle(shipment.key)} · 상품 {won(shipment.goodsWon)} · 배송 {won(shipment.shippingWon)}</Text>)}
         </View> : null}
         <Button label="재고 예약" disabled={busy || pg.active || !quote || activeReservation} onPress={() => void run(async () => {
           const started = await api.reserve(); const held = await api.reservation(started.id);
@@ -496,7 +499,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           setQuote(held.quote); setPayable(held.quote.totalWon);
         })} />
         {reservation ? <>
-          <Text>예약 {reservation.status} · 만료 {reservation.expiresAt}</Text>
+          <Text>{`${reservationStatusName(reservation.status)} · ${koreaTime(reservation.expiresAt)}까지`}</Text>
           <Button label="예약 해제" disabled={busy || !activeReservation || Boolean(order)} onPress={() => void run(async () => {
             setReservation(await api.release(reservation.id)); setPayable(undefined); await loadCart();
           })} />
@@ -512,19 +515,19 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           <Button label="상품 쿠폰 사용 안 함" disabled={busy || !activeReservation || Boolean(order)}
             onPress={() => { setCoupon(''); setGoodsGrantId(''); invalidatePromotion(); }} />
           {quote?.shipments.map(shipment => <View key={shipment.key} style={styles.card}>
-            <Text>발송 {shipment.key} 배송 지원</Text>
+            <Text>{bundle(shipment.key)} 배송 지원</Text>
             {shipment.shippingWon === 0 ? <Text>무료배송 묶음에는 배송 지원을 적용하지 않습니다.</Text> : <>
               {coupons.filter(item => item.rule.kind === 'shipping_support').map(item => <View key={item.grantId}>
-                <Button label={`배송 ${shipment.key} 쿠폰 ${item.title}`} disabled={busy || !activeReservation || Boolean(order)}
+                <Button label={`${bundle(shipment.key)} 쿠폰 ${item.title}`} disabled={busy || !activeReservation || Boolean(order)}
                   onPress={() => { setShippingChoices(previous => ({ ...previous, [shipment.key]: { grantId: item.grantId } })); invalidatePromotion(); }} />
                 {shippingChoices[shipment.key]?.grantId === item.grantId ? <Text>선택됨 · {item.title}</Text> : null}
               </View>)}
-              <Field label={`배송 ${shipment.key} 지원 코드`} value={shippingChoices[shipment.key]?.code ?? ''}
+              <Field label={`${bundle(shipment.key)} 지원 코드`} value={shippingChoices[shipment.key]?.code ?? ''}
                 disabled={busy || !activeReservation || Boolean(order)} onChange={value => {
                   setShippingChoices(previous => ({ ...previous, [shipment.key]: value.trim() ? { code: value.trim() } : undefined }));
                   invalidatePromotion();
                 }} />
-              <Button label={`배송 ${shipment.key} 지원 사용 안 함`} disabled={busy || !activeReservation || Boolean(order)}
+              <Button label={`${bundle(shipment.key)} 지원 사용 안 함`} disabled={busy || !activeReservation || Boolean(order)}
                 onPress={() => { setShippingChoices(previous => ({ ...previous, [shipment.key]: undefined })); invalidatePromotion(); }} />
             </>}
           </View>)}
@@ -534,7 +537,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
             setAppliedPromotion(result); setPayable(result.payableTotalWon); setMessage(`할인 ${won(result.discountWon)} · 배송 지원 ${won(result.supportWon)}`);
           })} />
           {appliedPromotion ? <View style={styles.card}>
-            {appliedPromotion.shipments.map(shipment => <Text key={shipment.key}>발송 {shipment.key} · 상품 할인 {won(shipment.discountWon)} ·
+            {appliedPromotion.shipments.map(shipment => <Text key={shipment.key}>{bundle(shipment.key)} · 상품 할인 {won(shipment.discountWon)} ·
               배송 지원 {won(shipment.supportWon)} · 결제 소계 {won(shipment.payableTotalWon)}</Text>)}
             {appliedPromotion.message ? <Text>{appliedPromotion.message}</Text> : null}
             <Text>견적이며 주문·결제 완료가 아닙니다.</Text>
@@ -551,12 +554,13 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           setOrder(created); setLookupId(created.id);
         })} />
         {order ? <>
-          <Text>주문 {order.id} · {order.status} · {won(order.payableWon)}</Text>
+          <Text>{`주문 ${orderNames[order.status] ?? order.status} · ${won(order.payableWon)}`}</Text>
+          <Text>주문 번호 {order.id}</Text>
           <Text>모의 결제는 별도 격리·루프백 개발 서버에서만 가능합니다. 실제 PG 연동은 아닙니다.</Text>
           {enableMockPayment ? (['approve', 'decline', 'delay'] as const).map((outcome, i) =>
             <Button key={outcome} label={['모의 결제 승인', '모의 결제 거절', '모의 결제 지연'][i]} disabled={busy || pg.active || order.status !== 'PENDING_PAYMENT'}
               onPress={() => void run(async () => {
-                const result = await api.payMock(order.id, outcome); setMessage(`모의 처리 ${result.status} · 서버 주문 상태를 확인합니다.`);
+                const result = await api.payMock(order.id, outcome); setMessage(`모의 결제 ${paymentStatusName(result.status)} · 서버 주문 상태를 확인합니다.`);
                 await refreshCheckout();
               })} />) : <Text>이 앱 실행에서는 모의 결제 버튼이 비활성입니다.</Text>}
           {pgMock ? <>
@@ -572,21 +576,23 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
       {screen === 'orders' ? <>
         <Text style={styles.heading}>본인 결제 완료 주문·배송</Text>
         {orders.length === 0 ? <Text>결제 완료 주문이 없습니다.</Text> : orders.map(item => <Button key={item.id}
-          label={`${item.id} · ${won(item.payableWon)}`} disabled={busy} onPress={() => void run(() => openOrder(item.id))} />)}
+          label={orderLabel(item)} disabled={busy} onPress={() => void run(() => openOrder(item.id))} />)}
         {orderCursor ? <Button label="주문 더 보기" disabled={busy} onPress={() => void run(async () => {
           const result = await api.orders(orderCursor); setOrders(previous => [...previous, ...result.items]); setOrderCursor(result.nextCursor);
         })} /> : null}
         <Field label="본인 주문 번호" value={lookupId} onChange={setLookupId} />
         <Button label="주문·배송 조회" disabled={busy || !lookupId.trim()} onPress={() => void run(() => openOrder(lookupId.trim()))} />
         {viewedOrder ? <View style={styles.card}><Text>주문 {orderNames[viewedOrder.status] ?? viewedOrder.status} · {won(viewedOrder.payableWon)}</Text>
-          {viewedOrder.shipments.map(shipment => <View key={shipment.id} style={styles.card}>
+          <Text>주문 번호 {viewedOrder.id}</Text>
+          {viewedOrder.shipments.map((shipment, index) => <View key={shipment.id} style={styles.card}>
+            <Text>발송 묶음 {index + 1}</Text>
             {shipment.lines.map(line => <Text key={line.optionId}>{line.productName} {line.optionName} {line.quantity}개</Text>)}
             <Text>출고 상태 {shipment.fulfillment ? fulfillmentNames[shipment.fulfillment.status] ?? shipment.fulfillment.status :
               orderNames[shipment.status] ?? shipment.status}</Text>
             <Text>예상 출고일 {shipment.fulfillment?.expectedShipDate ?? '미등록'}</Text>
             <Text>{shipment.fulfillment?.carrier?.displayName ?? '택배사 미등록'} · {shipment.fulfillment?.trackingNumber ?? '운송장 미등록'}</Text>
             <Text>{shipment.fulfillment?.customerMessage ?? shipment.fulfillment?.delayedReason ?? ''}</Text>
-            {viewedOrder.status === 'PAID' && preShipment(shipment) ? <Button label={`발송 ${shipment.id} 취소·환불 선택`}
+            {viewedOrder.status === 'PAID' && preShipment(shipment) ? <Button label={`발송 묶음 ${index + 1} 취소·환불 선택`}
               disabled={busy || !refundsReady || Boolean(refundRetry)} onPress={() => {
                 setRefundShipmentId(shipment.id); setRefundQuantities({}); setRefundReason(''); setRefundReasonCode('customer_request');
               }} /> : viewedOrder.status === 'PAID' ? <Text>출고 후에는 클레임 경로를 이용합니다. 출고 상태가 미확인인 경우 다시 조회해 주세요.</Text> : null}
@@ -703,12 +709,12 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
       {screen === 'questions' ? <>
         <Text style={styles.heading}>내 상품 문의</Text>
         {questions.length === 0 ? <Text>접수한 문의가 없습니다.</Text> : questions.map(item => <Button key={item.id}
-          label={`${item.status} · ${item.body}`} disabled={busy} onPress={() => void run(async () => setQuestion(await api.question(item.id)))} />)}
+          label={`${questionStatusName(item.status)} · ${item.body}`} disabled={busy} onPress={() => void run(async () => setQuestion(await api.question(item.id)))} />)}
         {questionCursor ? <Button label="문의 더 보기" disabled={busy} onPress={() => void run(async () => {
           const result = await api.questions(questionCursor); setQuestions(previous => [...previous, ...result.items]); setQuestionCursor(result.nextCursor);
         })} /> : null}
-        {question ? <View style={styles.card}><Text>{question.body}</Text><Text>{question.status}</Text>
-          {question.messages?.map(item => <Text key={item.id}>{item.authorRole} · {item.body}</Text>)}
+        {question ? <View style={styles.card}><Text>{question.body}</Text><Text>{questionStatusName(question.status)}</Text>
+          {question.messages?.map(item => <Text key={item.id}>{authorName(item.authorRole)} · {item.body}</Text>)}
         </View> : null}
       </> : null}
     </ScrollView>

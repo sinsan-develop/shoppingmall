@@ -12,6 +12,9 @@ import { act, create } from 'react-test-renderer';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const require = createRequire(import.meta.url);
 const key = 'b243a3fc-a728-4cde-a43c-3f898c963900';
+const paidLabel = '시험 고추 1kg · 2026. 12. 25. 오전 1:00:00 · 9,000원';
+const paidItem = order => ({ id: order.id, status: order.status, payableWon: order.payableWon, createdAt: '2026-12-24T16:00:00.000Z',
+  productSummary: { productName: '시험 고추', optionName: '1kg', lineCount: 1 } });
 async function component() {
   const result = await build({ stdin: { contents: 'export {default} from "./src/CustomerApp"; export {CustomerApi} from "./src/customer-api";',
       resolveDir: fileURLToPath(new URL('../', import.meta.url)), loader: 'tsx' },
@@ -233,7 +236,9 @@ test('existing customer session restores private cart and active reservation wit
       quote: { totalWon: 9000, goodsWon: 6000, shippingWon: 3000, shipments: [] } } });
   await until(() => button(tree, '로그아웃')?.props.disabled === false);
   await act(async () => button(tree, '장바구니').props.onPress());
-  await until(() => text(tree).includes('합계 9,000원') && text(tree).includes('예약 ACTIVE'));
+  await until(() => text(tree).includes('합계 9,000원') && text(tree).includes('예약 중'));
+  assert.ok(text(tree).includes('2099. 1. 1. 오전 9:00:00까지'), '예약 만료는 한국 시간이다');
+  assert.equal(/ACTIVE|2099-01-01T/.test(text(tree)), false);
   assert.equal(requests.some(([path]) => path === '/auth/login'), false);
   assert.ok(requests.some(([path]) => path === '/customer/checkout/reservations/active'));
 });
@@ -426,14 +431,14 @@ test('paid shipment refund validates quantity, displays requested estimate and c
   const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID',
     fulfillment: { status: 'READY' }, lines: [{ optionId: key, productName: '시험 고추', optionName: '1kg', quantity: 2 }] }] };
   const path = `/customer/checkout/orders/${key}/refund-cases`;
-  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order, [path]: [] };
   const { tree, requests, status } = await ready(t, {}, overrides);
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
-  await until(() => button(tree, `발송 ${key} 취소·환불 선택`)?.props.disabled === false);
-  await act(async () => button(tree, `발송 ${key} 취소·환불 선택`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
+  await until(() => button(tree, '발송 묶음 1 취소·환불 선택')?.props.disabled === false);
+  await act(async () => button(tree, '발송 묶음 1 취소·환불 선택').props.onPress());
   const field = label => tree.root.findAllByType('TextInput').find(x => x.props.accessibilityLabel === label);
   await act(async () => { field('시험 고추 1kg 취소 수량').props.onChangeText('3'); field('취소 상세 사유').props.onChangeText('가상 취소'); });
   assert.equal(button(tree, '취소·환불 요청 접수').props.disabled, true);
@@ -463,15 +468,15 @@ test('refund form names each product, counts what is left and shows Korean statu
     amountFinal: true, estimateAvailable: true, history: [],
     lines: [{ optionId: key, productName: '고추', optionName: '기본', quantity }], ...extra });
   const path = `/customer/checkout/orders/${key}/refund-cases`;
-  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order,
     [path]: [past('a', 'REFUNDED', 1, { totalRefundWon: 3000, history: [{ toStatus: 'REFUNDED', createdAt: '2026-12-22T15:30:00.000Z' }] }),
       past('b', 'REJECTED', 3, { history: [{ toStatus: 'REJECTED', createdAt: '2026-12-22T16:00:00.000Z' }] })] });
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
-  await until(() => button(tree, `발송 ${key} 취소·환불 선택`)?.props.disabled === false);
-  await act(async () => button(tree, `발송 ${key} 취소·환불 선택`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
+  await until(() => button(tree, '발송 묶음 1 취소·환불 선택')?.props.disabled === false);
+  await act(async () => button(tree, '발송 묶음 1 취소·환불 선택').props.onPress());
   const field = label => tree.root.findAllByType('TextInput').find(x => x.props.accessibilityLabel === label);
   assert.ok(field('고추 기본 취소 수량')); assert.ok(field('마늘 기본 취소 수량'));
   assert.ok(text(tree).includes('고추 기본 취소 가능 2개')); assert.ok(text(tree).includes('마늘 기본 취소 가능 1개'));
@@ -499,13 +504,13 @@ test('every screen stays below the status bar and shrinks above the keyboard', a
 test('already shipped order does not offer pre-shipment refund form', async t => {
   const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID',
     fulfillment: { status: 'SHIPPED' }, lines: [{ optionId: key, productName: '고추', optionName: '1kg', quantity: 2, claimAvailableQuantity: 2 }] }] };
-  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order });
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
   await until(() => text(tree).includes('출고 상태 출고 완료'));
-  assert.equal(button(tree, `발송 ${key} 취소·환불 선택`), undefined);
+  assert.equal(button(tree, '발송 묶음 1 취소·환불 선택'), undefined);
   assert.ok(text(tree).includes('출고 후에는 클레임 경로'));
 });
 
@@ -514,7 +519,7 @@ test('shipped line confirms receipt, saves pending review and submits owned clai
     fulfillment: { status: 'SHIPPED' }, lines: [{ optionId: key, productName: '고추', optionName: '1kg', quantity: 2, claimAvailableQuantity: 2 }] }] };
   const confirmationPath = `/customer/support/confirmations/${key}/${key}`;
   const claimPath = `/customer/support/claims/${key}`;
-  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order,
     '/customer/support/confirmations': { id: key },
     [confirmationPath]: { id: key, reviewId: null, reviewStatus: null },
@@ -528,8 +533,8 @@ test('shipped line confirms receipt, saves pending review and submits owned clai
   };
   const { tree, requests, status } = await ready(t, { [confirmationPath]: 404 }, overrides);
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
   await until(() => button(tree, '고추 1kg 구매확정·리뷰·클레임')?.props.disabled === false);
   await act(async () => button(tree, '고추 1kg 구매확정·리뷰·클레임').props.onPress());
   await until(() => button(tree, '구매확정') !== undefined);
@@ -566,11 +571,11 @@ test('confirmed claim creation followed by lost detail does not lock a cleared f
     fulfillment: { status: 'SHIPPED' }, lines: [{ optionId: key, productName: '고추', optionName: '1kg', quantity: 2, claimAvailableQuantity: 2 }] }] };
   const { tree, requests } = await ready(t, { [`/customer/support/confirmations/${key}/${key}`]: 404,
     [`/customer/support/claims/${key}`]: 'disconnect' }, {
-    '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+    '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order, '/customer/support/claims': { id: key, status: 'REQUESTED' } });
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
   await until(() => button(tree, '고추 1kg 구매확정·리뷰·클레임')?.props.disabled === false);
   await act(async () => button(tree, '고추 1kg 구매확정·리뷰·클레임').props.onPress());
   await until(() => button(tree, '클레임 접수') !== undefined);
@@ -589,15 +594,15 @@ test('review attachment selection cancellation writes nothing; confirmed upload 
     lines: [{ optionId: key, productName: '고추', optionName: '1kg', quantity: 2, claimAvailableQuantity: 2 }] }] };
   const reviewPath = `/customer/support/reviews/${key}`; const uploadPath = `${reviewPath}/images`;
   let chosen;
-  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order,
     [`/customer/support/confirmations/${key}/${key}`]: { id: key, reviewId: key, reviewStatus: 'PENDING' },
     [reviewPath]: { id: key, body: '후기', rating: 4, status: 'PENDING', images: [], events: [] },
     [uploadPath]: { id: key } };
   const { tree, requests } = await ready(t, {}, overrides, { pickAttachment: async () => chosen });
   await login(tree); await act(async () => button(tree, '주문·배송').props.onPress());
-  await until(() => button(tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(tree, `${key} · 9,000원`).props.onPress());
+  await until(() => button(tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(tree, paidLabel).props.onPress());
   await until(() => button(tree, '고추 1kg 구매확정·리뷰·클레임')?.props.disabled === false);
   await act(async () => button(tree, '고추 1kg 구매확정·리뷰·클레임').props.onPress());
   await until(() => button(tree, '리뷰 사진 선택')?.props.disabled === false);
@@ -617,7 +622,7 @@ test('review attachment selection cancellation writes nothing; confirmed upload 
 
 async function openSupport(t, { lines, review, claims = [], claim, pickAttachment, status = {} }) {
   const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID', fulfillment: { status: 'SHIPPED' }, lines }] };
-  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [order], nextCursor: null },
+  const overrides = { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
     [`/customer/checkout/orders/${key}`]: order,
     '/customer/support/claims': { items: claims, nextCursor: null } };
   for (const { optionId } of lines) overrides[`/customer/support/confirmations/${key}/${optionId}`] =
@@ -626,8 +631,8 @@ async function openSupport(t, { lines, review, claims = [], claim, pickAttachmen
   if (claim) overrides[`/customer/support/claims/${key}`] = claim;
   const app = await ready(t, status, overrides, { pickAttachment });
   await login(app.tree); await act(async () => button(app.tree, '주문·배송').props.onPress());
-  await until(() => button(app.tree, `${key} · 9,000원`)?.props.disabled === false);
-  await act(async () => button(app.tree, `${key} · 9,000원`).props.onPress());
+  await until(() => button(app.tree, paidLabel)?.props.disabled === false);
+  await act(async () => button(app.tree, paidLabel).props.onPress());
   const choose = async name => {
     await until(() => button(app.tree, `${name} 구매확정·리뷰·클레임`)?.props.disabled === false);
     await act(async () => button(app.tree, `${name} 구매확정·리뷰·클레임`).props.onPress());
@@ -736,7 +741,7 @@ test('held goods and shipment coupons remain identical across preview and order;
   await login(tree); await act(async () => button(tree, '장바구니').props.onPress());
   await until(() => button(tree, '상품 쿠폰 상품 할인')?.props.disabled === false);
   await act(async () => button(tree, '상품 쿠폰 상품 할인').props.onPress());
-  await act(async () => button(tree, '배송 seller:qa 쿠폰 배송 지원').props.onPress());
+  await act(async () => button(tree, '발송 묶음 1 쿠폰 배송 지원').props.onPress());
   assert.equal(button(tree, '주문 생성').props.disabled, true);
   await act(async () => button(tree, '혜택 재견적').props.onPress());
   await until(() => button(tree, '주문 생성')?.props.disabled === false);
@@ -750,6 +755,8 @@ test('held goods and shipment coupons remain identical across preview and order;
   await until(() => button(tree, '주문 생성')?.props.disabled === false);
   await act(async () => button(tree, '주문 생성').props.onPress());
   await until(() => requests.some(([path, method]) => path === '/customer/checkout/orders' && method === 'POST'));
+  await until(() => text(tree).includes('주문 결제 대기 · 4,500원'));
+  assert.equal(/PENDING_PAYMENT|seller:qa/.test(text(tree)), false, '내부 상태와 발송 구분값은 화면에 내지 않는다');
   assert.deepEqual(requests.find(([path]) => path.endsWith('/promotions/quote'))[2], selections);
   const input = requests.find(([path, method]) => path === '/customer/checkout/orders' && method === 'POST')[2];
   assert.deepEqual(input.selections, selections); assert.equal(input.expectedPayableWon, 4500);
@@ -1158,7 +1165,7 @@ test('returning customer restores owned active hold and can release it', async t
   await act(async () => { button(tree, '장바구니').props.onPress(); });
   await until(() => button(tree, '예약 해제')?.props.disabled === false);
   assert.ok(requests.some(([path]) => path === activePath));
-  assert.ok(text(tree).includes('2099-01-01'));
+  assert.ok(text(tree).includes('예약 중 · 2099. 1. 1. 오전 9:00:00까지'));
 });
 test('older paid order lookup never overwrites current held checkout', async t => {
   const activePath = '/customer/checkout/reservations/active';
@@ -1166,15 +1173,15 @@ test('older paid order lookup never overwrites current held checkout', async t =
   const { tree } = await ready(t, { [activePath]: 200 }, {
     [activePath]: { id: key, status: 'ACTIVE', expiresAt: '2099-01-01T00:00:00.000Z',
       quote: { totalWon: 9000, goodsWon: 6000, shippingWon: 3000, shipments: [] } },
-    '/customer/checkout/orders?status=PAID&limit=20': { items: [{ id: oldId, payableWon: 10000 }], nextCursor: null },
+    '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem({ id: oldId, status: 'PAID', payableWon: 10000 })], nextCursor: null },
     [`/customer/checkout/orders/${oldId}`]: { id: oldId, status: 'PAID', payableWon: 10000, shipments: [] },
   });
   await login(tree);
   await act(async () => { button(tree, '장바구니').props.onPress(); });
   await until(() => button(tree, '주문 생성')?.props.disabled === false);
   await act(async () => { button(tree, '주문·배송').props.onPress(); });
-  await until(() => button(tree, `${oldId} · 10,000원`)?.props.disabled === false);
-  await act(async () => { button(tree, `${oldId} · 10,000원`).props.onPress(); });
+  await until(() => button(tree, paidLabel.replace('9,000원', '10,000원'))?.props.disabled === false);
+  await act(async () => { button(tree, paidLabel.replace('9,000원', '10,000원')).props.onPress(); });
   await until(() => text(tree).includes('주문 결제 완료'));
   await until(() => button(tree, '장바구니')?.props.disabled === false);
   await act(async () => { button(tree, '장바구니').props.onPress(); });
@@ -1365,4 +1372,41 @@ test('PG 복귀로 새로 켜진 앱은 완료를 보내지 않고 주문 확인
 test('로그아웃은 기다리던 PG 결제를 먼저 취소하고 늦은 복귀를 버린다', async (t) => {
   const s = await pgScreen(t); await s.toOrder(); await s.pay(); await s.press('로그아웃'); await until(() => button(s.tree, '로그인'));
   const names = s.requests.map(([url]) => url); assert.ok(names.indexOf('/payments/pg-mock/cancel') < names.indexOf('/auth/logout')); await s.back(); assert.equal(s.sent('complete').length, 0); assert.ok(!text(s.tree).includes('주문 확정을 확인했습니다'));
+});
+test('내 문의는 상태와 답변 작성자를 한국어로 보여 준다', async t => {
+  const answered = { id: key, productId: key, status: 'ANSWERED', body: '보관 방법 문의' };
+  const { tree } = await ready(t, {}, {
+    '/customer/support/questions': { items: [answered, { ...answered, id: 'open', status: 'OPEN', body: '배송 문의' }], nextCursor: null },
+    [`/customer/support/questions/${key}`]: { ...answered, messages: [{ id: 'm', authorRole: 'seller', body: '서늘한 곳에 두세요' }] },
+  });
+  await login(tree);
+  await act(async () => { button(tree, '내 문의').props.onPress(); });
+  await until(() => button(tree, '답변 완료 · 보관 방법 문의')?.props.disabled === false);
+  assert.ok(button(tree, '답변 대기 · 배송 문의'));
+  await act(async () => button(tree, '답변 완료 · 보관 방법 문의').props.onPress());
+  await until(() => text(tree).includes('판매자 · 서늘한 곳에 두세요'));
+  assert.equal(/OPEN|ANSWERED|seller/.test(text(tree)), false);
+});
+test('결제 완료 주문 목록은 상품과 주문 시각으로 구분한다', async t => {
+  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [{ id: key, status: 'PAID',
+    createdAt: '2026-12-24T16:00:00.000Z', payableWon: 9000, productSummary: { productName: '시험 고추', optionName: '1kg', lineCount: 2 } }], nextCursor: null } });
+  await login(tree);
+  await act(async () => { button(tree, '주문·배송').props.onPress(); });
+  await until(() => button(tree, '시험 고추 1kg 외 1개 품목 · 2026. 12. 25. 오전 1:00:00 · 9,000원'));
+});
+test('환불된 클레임은 환불 금액을 보여 준다', async t => {
+  const claim = { id: key, kind: 'CLAIM', status: 'REFUNDED', shipmentOrderId: key, reasonCode: 'damaged', productName: '시험 고추', optionName: '1kg',
+    createdAt: '2026-12-24T16:00:00.000Z', reason: '파손', quantity: 1, decisionReason: '확인', goodsRefundWon: 4500, messages: [], evidence: [], events: [] };
+  const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID', fulfillment: { status: 'SHIPPED' }, lines: [] }] };
+  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [paidItem(order)], nextCursor: null },
+    [`/customer/checkout/orders/${key}`]: order, '/customer/support/claims': { items: [claim], nextCursor: null }, [`/customer/support/claims/${key}`]: claim });
+  await login(tree);
+  await act(async () => { button(tree, '주문·배송').props.onPress(); });
+  await until(() => button(tree, paidLabel));
+  await act(async () => button(tree, paidLabel).props.onPress());
+  await until(() => button(tree, '내 클레임 조회')?.props.disabled === false);
+  await act(async () => button(tree, '내 클레임 조회').props.onPress());
+  await until(() => tree.root.findAllByType('Pressable').some(x => x.props.accessibilityLabel?.includes('환불 완료 ·')));
+  await act(async () => tree.root.findAllByType('Pressable').find(x => x.props.accessibilityLabel?.includes('환불 완료 ·')).props.onPress());
+  await until(() => text(tree).includes('환불 금액 4,500원'));
 });

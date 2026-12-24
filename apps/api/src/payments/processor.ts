@@ -102,6 +102,9 @@ export async function processVerifiedPaymentEvent(pool: Pool, eventId: string): 
       const status = event.outcome === 'APPROVED' && attempt.status === 'APPROVED' &&
         prior.rows[0]?.providerPaymentId === event.providerPaymentId ? 'APPLIED' : 'REVIEW_REQUIRED';
       const result = await finishEvent(client, eventId, status);
+      // 이미 결제된 주문에 다른 시도의 결과가 오면 이중 결제일 수 있다. 관제는 시도 상태를 보므로 함께 표시한다
+      if (attempt.status === 'PENDING') await client.query(`UPDATE payment_attempts
+        SET status='REVIEW_REQUIRED',ended_at=clock_timestamp() WHERE id=$1`, [attempt.id]);
       await client.query('COMMIT');
       return result;
     }
@@ -163,6 +166,11 @@ export async function processVerifiedPaymentEvent(pool: Pool, eventId: string): 
     await new PromotionUsageService(pool).markPaidInTransaction(client, uses.rows.map(({ id }) => id));
     await client.query(`UPDATE checkout_reservations SET status='CONSUMED',ended_at=clock_timestamp()
       WHERE id=$1 AND status='ACTIVE'`, [order.reservationId]);
+    // The cart is frozen while the reservation is active, so these rows are exactly what was bought.
+    // Leaving them would let the customer order and pay for the same goods again by mistake.
+    await client.query(`DELETE FROM customer_cart_items c USING checkout_reservation_lines l
+      WHERE l.reservation_id=$1 AND c.account_id=$2 AND c.option_id=l.option_id`,
+    [order.reservationId, context.accountId]);
     for (const stock of stocks) await client.query(`UPDATE inventory_levels
       SET on_hand_quantity=on_hand_quantity-$2,
         sellable_quantity=greatest(0,sellable_quantity-$2),updated_at=clock_timestamp()

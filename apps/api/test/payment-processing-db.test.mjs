@@ -102,6 +102,9 @@ test('one verified approval pays its shipment, reservation, coupon and stock onl
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM order_status_events
       WHERE checkout_order_id=$1 AND status='PAID'`, [order.id])).rows[0].n, 1);
 
+    // 결제하면 장바구니에서 빠지므로 다시 담는다
+    await pool.query('INSERT INTO customer_cart_items(account_id,option_id,quantity) VALUES ($1,$2,1)',
+      [buyerId, optionId]);
     const lateHold = await new CheckoutReservations(pool).start(buyerId, randomUUID());
     reservations.push(lateHold.id);
     const lateOrder = await submitPendingOrder(pool, buyerId, {
@@ -174,6 +177,9 @@ test('one verified approval pays its shipment, reservation, coupon and stock onl
         VALUES ($1,$2,'direct',$3,$4,'QA zero payment') RETURNING id`,
       [buyerId, couponVersionId, adminId, randomUUID()])).rows[0].id;
     }
+    // 결제하면 장바구니에서 빠지므로 다시 담는다
+    await pool.query('INSERT INTO customer_cart_items(account_id,option_id,quantity) VALUES ($1,$2,1)',
+      [buyerId, optionId]);
     const zeroHold = await new CheckoutReservations(pool).start(buyerId, randomUUID(), true);
     reservations.push(zeroHold.id);
     assert.equal(zeroHold.quote.totalWon, 26000);
