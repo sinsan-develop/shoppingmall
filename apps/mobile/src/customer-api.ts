@@ -1,6 +1,7 @@
 export type ApiErrorCode = 'unauthorized' | 'forbidden' | 'conflict' | 'not_found' | 'invalid' | 'unavailable' | 'offline';
 export class CustomerApiError extends Error {
-  constructor(public readonly code: ApiErrorCode, message?: string) {
+  constructor(public readonly code: ApiErrorCode, message?: string, public readonly status?: number,
+    public readonly detail?: { status?: string; expiresAt?: string; attemptId?: string }) {
     super(message ?? { unauthorized: '로그인이 만료되었습니다. 다시 로그인해 주세요.', forbidden: '구매자 권한이 필요합니다.',
       conflict: '가격·재고·처리 상태가 변경되었습니다. 다시 조회해 주세요.', not_found: '대상을 찾을 수 없거나 이 환경에서 사용할 수 없습니다.',
       invalid: '입력값을 확인해 주세요.', unavailable: '서버 기능을 사용할 수 없습니다.',
@@ -35,6 +36,7 @@ export type Order = { id: string; status: string; payableWon: number; expiresAt:
     lines: { optionId: string; productName: string; optionName: string; quantity: number; claimAvailableQuantity: number }[];
     fulfillment?: { status: string; expectedShipDate: string | null; delayedReason: string | null;
       customerMessage: string | null; carrier: { displayName: string; code: string } | null; trackingNumber: string | null } | null }[] };
+export type PaymentAttempt = { id: string; status: string; amountWon: number };
 export type CouponSelector = { grantId: string; code?: never } | { code: string; grantId?: never };
 export type HeldCoupon = { grantId: string; campaignId: string; title: string; rule: { kind: 'goods_discount' | 'shipping_support' } };
 export type PromotionQuote = Omit<Quote, 'shipments'> & { payableTotalWon: number; discountWon: number; supportWon: number; message?: string;
@@ -105,7 +107,7 @@ export class CustomerApi {
       if (response.status === 401 && notifySessionExpired) { this.keys.clear(); this.uploadKeys.clear(); this.onSessionExpired?.(); }
       const code = ({ 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 409: 'conflict',
         400: 'invalid' } as Record<number, ApiErrorCode>)[response.status] ?? 'unavailable';
-      throw new CustomerApiError(code);
+      throw new CustomerApiError(code, undefined, response.status, await response.json().catch(() => undefined) ?? undefined);
     }
     try { return await response.json() as T; } catch { throw new CustomerApiError('unavailable'); }
   }
@@ -243,6 +245,22 @@ export class CustomerApi {
     return this.request<{ status: string; mockOnly: boolean }>(
       `/customer/checkout/orders/${encodeURIComponent(id)}/payment-attempts`, 'POST', { testOutcome },
       this.key('payment', { id, testOutcome }));
+  }
+  startPgMock(input: { client: 'android'; orderId: string; state: string; challenge: string; method: 'S256' }, requestId: string) {
+    return this.request<{ transactionId: string; attempt: PaymentAttempt; authorizeUrl: string; expiresAt: string; mockOnly: true }>(
+      '/payments/pg-mock/start', 'POST', input, requestId);
+  }
+  completePgMock(input: { transactionId: string; state: string; code: string; verifier: string }) {
+    return this.request<{ attempt: PaymentAttempt; mockOnly: true }>('/payments/pg-mock/complete', 'POST', input);
+  }
+  cancelPgMock(input: { transactionId: string; state: string; verifier: string }) {
+    return this.request<{ status: 'cancelled'; mockOnly: true }>('/payments/pg-mock/cancel', 'POST', input, undefined, undefined, false);
+  }
+  reconcilePgMock(orderId: string, attemptId: string) {
+    return this.request<{ attempt: PaymentAttempt; mockOnly: true }>('/payments/pg-mock/reconcile', 'POST', { orderId, attemptId });
+  }
+  paymentAttempt(orderId: string, attemptId: string) {
+    return this.request<PaymentAttempt>(`/customer/checkout/orders/${encodeURIComponent(orderId)}/payment-attempts/${encodeURIComponent(attemptId)}`);
   }
   addresses() { return this.request<Address[]>('/customer/addresses'); }
   /** 응답을 못 받고 같은 내용을 다시 저장하면 같은 요청 번호를 써서 서버가 한 건으로 처리하게 한다. */

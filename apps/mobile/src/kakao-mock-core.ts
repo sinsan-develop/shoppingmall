@@ -6,7 +6,7 @@ export class KakaoMockStartError extends Error {
     super('모의 로그인을 시작하지 못했습니다. 다시 시도해 주세요');
   }
 }
-function base64url(bytes:Uint8Array){
+export function base64url(bytes:Uint8Array){
   const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';let out='';
   for(let i=0;i<bytes.length;i+=3){
     const n=(bytes[i]<<16)|((bytes[i+1]??0)<<8)|(bytes[i+2]??0);
@@ -14,7 +14,7 @@ function base64url(bytes:Uint8Array){
     if(i+1<bytes.length)out+=alphabet[(n>>>6)&63];if(i+2<bytes.length)out+=alphabet[n&63];
   }return out;
 }
-function fragments(url:URL,keys:string[]){
+export function fragments(url:URL,keys:string[]){
   if(url.search||url.username||url.password)throw failure();const out:Record<string,string>={};
   for(const [key,value]of new URLSearchParams(url.hash.slice(1))){
     if(!keys.includes(key)||Object.hasOwn(out,key))throw failure();out[key]=value;

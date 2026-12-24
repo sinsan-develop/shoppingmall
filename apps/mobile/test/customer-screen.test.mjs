@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { randomBytes,createHash } from 'node:crypto';
 import { createKakaoMockFlow } from '../src/kakao-mock-core.ts';
+import { createPgMockFlow } from '../src/pg-mock-core.ts';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import React from 'react';
@@ -1300,4 +1301,56 @@ test('알림을 누르면 주문 화면을 연다', async (t) => {
   const { tree, lists, opened, requests } = await pushScreen(t); lists['/customer/checkout/orders?status=PAID&limit=20'] = { items: [], nextCursor: null };
   await opened('orders'); await until(() => requests.some(([url]) => url.startsWith('/customer/checkout/orders')));
   assert.ok(!text(tree).includes('이 기기 푸시 등록'));
+});
+
+const pgIds = { order: '11111111-1111-4111-8111-111111111111', attempt: '22222222-2222-4222-8222-222222222222', flow: 'T'.repeat(43) };
+async function pgScreen(t, { status = {}, holds = {}, initialUrl } = {}) {
+  let listener; const urls = []; const order = { id: pgIds.order, status: 'PENDING_PAYMENT', payableWon: 9000, expiresAt: '2026-12-24T03:00:00.000Z', shipments: [] };
+  const attempt = { id: pgIds.attempt, status: 'PENDING', amountWon: 9000 }; const reservation = { id: key, status: 'ACTIVE', expiresAt: new Date(Date.now() + 600000).toISOString(), quote: { totalWon: 9000, goodsWon: 6000, shippingWon: 3000, shipments: [] } };
+  const answers = { '/customer/checkout/reservations/active': reservation, '/customer/checkout/orders': order, [`/customer/checkout/orders/${pgIds.order}`]: order, [`/customer/checkout/orders/${pgIds.order}/payment-attempts/${pgIds.attempt}`]: attempt,
+    '/payments/pg-mock/start': { status: 'ready', transactionId: pgIds.flow, attempt, expiresAt: new Date(Date.now() + 300000).toISOString(), mockOnly: true, authorizeUrl: `http://127.0.0.1:9091/payments/pg-mock/authorize#transactionId=${pgIds.flow}&decisionTicket=${'D'.repeat(43)}` },
+    '/payments/pg-mock/complete': { attempt, mockOnly: true }, '/payments/pg-mock/reconcile': { attempt, mockOnly: true }, '/payments/pg-mock/cancel': { status: 'cancelled', mockOnly: true } };
+  const s = await ready(t, { '/customer/checkout/reservations/active': 200, ...status }, answers, (api) => ({ enableMockPayment: true, pgMock: {
+    flow: createPgMockFlow({ api, createKey: () => key, randomBytes: () => randomBytes(32), digest: async (value) => createHash('sha256').update(value).digest(), openUrl: async (url) => urls.push(url) }),
+    subscribe: (handler) => { listener = handler; if (initialUrl) handler(initialUrl); return () => { listener = undefined; }; } } }), holds);
+  const press = (label) => act(async () => button(s.tree, label).props.onPress());
+  const sent = (name) => s.requests.filter(([url]) => url === `/payments/pg-mock/${name}`);
+  const back = (tail = `code=${'C'.repeat(43)}`) => act(async () => listener(`owoolmall-dev://payments/pg-mock/return#transactionId=${pgIds.flow}&state=${sent('start').at(-1)[2].state}&${tail}`));
+  const toOrder = async () => {
+    await login(s.tree); await until(() => button(s.tree, '장바구니')?.props.disabled === false); await press('장바구니'); await until(() => button(s.tree, '주문 생성')?.props.disabled === false);
+    await press('주문 생성'); await until(() => button(s.tree, 'PG 브라우저 모의 결제')?.props.disabled === false);
+  };
+  const pay = async () => { await press('PG 브라우저 모의 결제'); await until(() => button(s.tree, 'PG 결제 취소')); };
+  return { ...s, urls, order, attempt, press, sent, back, toOrder, pay, emit: (url) => act(async () => listener(url)) };
+}
+
+test('PG 모의 결제는 다른 화면에서 돌아와도 조회한 결과로만 주문 확정을 알린다', async (t) => {
+  const s = await pgScreen(t); await s.toOrder(); await s.pay(); assert.equal(s.urls.length, 1);
+  for (const label of ['PG 브라우저 모의 결제', '모의 결제 승인', '재고 예약']) assert.equal(button(s.tree, label).props.disabled, true, label);
+  await s.press('상품'); await until(() => button(s.tree, '검색')?.props.disabled === false);
+  s.attempt.status = 'APPROVED'; s.order.status = 'PAID'; await s.back(); await until(() => text(s.tree).includes('승인과 주문 확정을 확인했습니다'));
+  assert.equal(s.sent('complete').length, 1); await s.back(); assert.equal(s.sent('complete').length, 1); assert.ok(text(s.tree).includes('승인과 주문 확정을 확인했습니다'));
+  await s.press('장바구니'); await until(() => button(s.tree, '재고 예약')); assert.equal(button(s.tree, 'PG 브라우저 모의 결제'), undefined);
+});
+
+test('PG 모의 결제 거절과 취소 뒤에는 같은 주문으로 다시 결제할 수 있다', async (t) => {
+  const s = await pgScreen(t); await s.toOrder(); await s.pay(); s.attempt.status = 'DECLINED'; await s.back(); await until(() => text(s.tree).includes('거절됐습니다'));
+  await until(() => button(s.tree, 'PG 브라우저 모의 결제')?.props.disabled === false); await s.pay(); await s.press('PG 결제 취소'); await until(() => text(s.tree).includes('취소했습니다'));
+  assert.equal(s.sent('cancel').length, 1); assert.equal(button(s.tree, 'PG 브라우저 모의 결제').props.disabled, false);
+});
+
+test('PG 결제 처리 결과를 모르면 재확인 버튼으로 저장된 결과만 다시 적용한다', async (t) => {
+  const s = await pgScreen(t, { status: { '/payments/pg-mock/complete': 503 } }); await s.toOrder(); await s.pay(); await s.back(); await until(() => button(s.tree, '서버 처리 재확인'));
+  assert.ok(!text(s.tree).includes('주문 확정을 확인했습니다')); s.attempt.status = 'APPROVED'; s.order.status = 'PAID'; await until(() => button(s.tree, '서버 처리 재확인')?.props.disabled === false);
+  await s.press('서버 처리 재확인'); await until(() => text(s.tree).includes('승인과 주문 확정을 확인했습니다')); assert.equal(s.sent('complete').length, 1); assert.equal(s.sent('reconcile').length, 1);
+});
+
+test('PG 복귀로 새로 켜진 앱은 완료를 보내지 않고 주문 확인을 안내한다', async (t) => {
+  const s = await pgScreen(t, { initialUrl: `owoolmall-dev://payments/pg-mock/return#transactionId=${pgIds.flow}&state=${'S'.repeat(43)}&code=${'C'.repeat(43)}` });
+  await until(() => text(s.tree).includes('이어받을 수 없습니다')); assert.equal(s.sent('complete').length, 0); await s.emit('owoolmall-dev://auth/kakao-mock/return#x=1'); assert.equal(s.sent('complete').length, 0);
+});
+
+test('로그아웃은 기다리던 PG 결제를 먼저 취소하고 늦은 복귀를 버린다', async (t) => {
+  const s = await pgScreen(t); await s.toOrder(); await s.pay(); await s.press('로그아웃'); await until(() => button(s.tree, '로그인'));
+  const names = s.requests.map(([url]) => url); assert.ok(names.indexOf('/payments/pg-mock/cancel') < names.indexOf('/auth/logout')); await s.back(); assert.equal(s.sent('complete').length, 0); assert.ok(!text(s.tree).includes('주문 확정을 확인했습니다'));
 });

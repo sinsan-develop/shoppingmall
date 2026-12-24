@@ -9,15 +9,20 @@ import { startAuthIntakeLoop } from './auth/intake-worker.js';
 import { assertAuthDeliveryBootConfig } from './auth/delivery.js';
 import { assertKakaoMockBootConfig } from './auth/kakao-mock-gate.js';
 import { KakaoMockService } from './auth/kakao-mock-service.js';
+import { assertPgMockBootConfig } from './payments/pg-mock-gate.js';
+import { PgMockService } from './payments/pg-mock-service.js';
 
 assertPaymentBootConfig(process.env);
 assertAuthDeliveryBootConfig(process.env);
 assertKakaoMockBootConfig(process.env);
+assertPgMockBootConfig(process.env);
 const notificationMode = resolveMockNotificationMode(process.env);
 const pushConfig = resolvePushConfig(process.env);
 const app = await createApp();
 try { await app.get(KakaoMockService).initialize(); }
 catch { await app.close(); throw new Error('Mock authentication unavailable'); }
+try { await app.get(PgMockService).initialize(); }
+catch { await app.close(); throw new Error('Mock payment browser unavailable'); }
 if (process.env.QA_LOAD_MODE === '1') {
   const pool = app.get(DatabaseService).getPool();
   try {

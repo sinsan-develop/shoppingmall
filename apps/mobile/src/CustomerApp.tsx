@@ -8,6 +8,7 @@ import CatalogHome from './CatalogHome';
 import DeviceNotificationPanel from './DeviceNotificationPanel';
 import PushDevicePanel from './PushDevicePanel';
 import type { DevicePush, NoticeScreen } from './device-push-core';
+import { usePgMock } from './use-pg-mock';
 import { KakaoMockLogin } from './KakaoMockLogin';
 import type { DeviceNotifications } from './device-notifications-core';
 import { CustomerApi, CustomerApiError, type Address, type AddressInput, type CartItem, type Order,
@@ -51,10 +52,10 @@ function Field({ label, value, onChange, secret = false, numeric = false, disabl
     autoCorrect={false} keyboardType={numeric ? 'number-pad' : 'default'} style={styles.input} /></View>;
 }
 
-export default function CustomerApp({ api, enableMockPayment = false, imageOrigin, pickAttachment, notifications, enableMockNotifications = false, kakaoMock, push }: {
+export default function CustomerApp({ api, enableMockPayment = false, imageOrigin, pickAttachment, notifications, enableMockNotifications = false, kakaoMock, pgMock, push }: {
   api: CustomerApi; enableMockPayment?: boolean; imageOrigin?: string; pickAttachment?: PickAttachment;
   notifications?: DeviceNotifications; enableMockNotifications?: boolean;
-  kakaoMock?: import('./kakao-mock-bridge').KakaoMockBridge; push?: DevicePush;
+  kakaoMock?: import('./kakao-mock-bridge').KakaoMockBridge; pgMock?: import('./pg-mock-bridge').PgMockBridge; push?: DevicePush;
 }) {
   const [screen, setScreen] = useState<Screen>('products');
   const [signedIn, setSignedIn] = useState(false);
@@ -102,6 +103,14 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   const [editingAddressId, setEditingAddressId] = useState('');
   const [removingAddressId, setRemovingAddressId] = useState('');
   const [order, setOrder] = useState<Order>();
+  const pg = usePgMock(pgMock, paid => {
+    if (paid.id !== order?.id) return;
+    // 확정된 주문은 장바구니의 결제 대기 자리에서 내리고 주문·배송에서 찾게 한다
+    if (paid.status === 'PENDING_PAYMENT') setOrder(paid);
+    else { setOrder(undefined); setLookupId(paid.id); }
+    if (screen === 'cart') void run(refreshCheckout);
+  });
+  const clearPg = pg.invalidate;
   const [viewedOrder, setViewedOrder] = useState<Order>();
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderCursor, setOrderCursor] = useState<string | null>(null);
@@ -122,7 +131,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
   const [refundReasonCode, setRefundReasonCode] = useState<RefundInput['reasonCode']>('customer_request');
   const [refundRetry, setRefundRetry] = useState<RefundInput>();
   const clearPrivate = useCallback(() => {
-    authGeneration.current += 1;
+    authGeneration.current += 1; clearPg();
     setSignedIn(false); setEmail(''); setPassword(''); setCart([]); setQuote(undefined); setReservation(undefined);
     setPayable(undefined); setCoupon(''); setAddresses(undefined); setAddressId(''); setAddress({ ...initialAddress });
     setDefaultChoice(undefined); setEditingAddressId(''); setRemovingAddressId('');
@@ -133,7 +142,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
     setRefundCases([]); setRefundsReady(false); setRefundShipmentId(''); setRefundQuantities({});
     setRefundReason(''); setRefundReasonCode('customer_request'); setRefundRetry(undefined);
     setScreen('login');
-  }, []);
+  }, [clearPg]);
   useEffect(() => {
     api.onSessionExpired = clearPrivate;
     return () => { api.onSessionExpired = undefined; };
@@ -357,10 +366,11 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
         disabled={busy} onPress={() => navigate(next)} />)}
       <Button label="홈" disabled={busy} onPress={() => navigate('home')} />
       <Button label={signedIn ? '로그아웃' : '로그인'} disabled={busy}
-        onPress={() => signedIn ? void run(async () => { await cancelKakao.current?.(); authGeneration.current += 1; await api.logout(); clearPrivate(); }) : navigate('login')} />
+        onPress={() => signedIn ? void run(async () => { await cancelKakao.current?.(); await pg.cancel(); authGeneration.current += 1; await api.logout(); clearPrivate(); }) : navigate('login')} />
     </View>
     {busy ? <ActivityIndicator accessibilityLabel="처리 중" /> : null}
     {message ? <Text accessibilityRole="alert" style={styles.message}>{message}</Text> : null}
+    {pg.message ? <Text accessibilityRole="alert" style={styles.message}>{pg.message}</Text> : null}
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
       {screen === 'home' ? <CatalogHome content={home} categories={categories} sellers={sellers} busy={busy} imageOrigin={imageOrigin}
         choose={target => void run(() => chooseHome(target))} /> : null}
@@ -479,7 +489,7 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           <Text style={styles.heading}>합계 {won(quote.totalWon)}</Text>
           {quote.shipments.map(shipment => <Text key={shipment.key}>발송 주문 {shipment.key} · 상품 {won(shipment.goodsWon)} · 배송 {won(shipment.shippingWon)}</Text>)}
         </View> : null}
-        <Button label="재고 예약" disabled={busy || !quote || activeReservation} onPress={() => void run(async () => {
+        <Button label="재고 예약" disabled={busy || pg.active || !quote || activeReservation} onPress={() => void run(async () => {
           const started = await api.reserve(); const held = await api.reservation(started.id);
           setReservation(held); setOrder(undefined); resetSelection();
           if (held.status !== 'ACTIVE' || !held.quote) { setPayable(undefined); throw new CustomerApiError('conflict'); }
@@ -544,13 +554,20 @@ export default function CustomerApp({ api, enableMockPayment = false, imageOrigi
           <Text>주문 {order.id} · {order.status} · {won(order.payableWon)}</Text>
           <Text>모의 결제는 별도 격리·루프백 개발 서버에서만 가능합니다. 실제 PG 연동은 아닙니다.</Text>
           {enableMockPayment ? (['approve', 'decline', 'delay'] as const).map((outcome, i) =>
-            <Button key={outcome} label={['모의 결제 승인', '모의 결제 거절', '모의 결제 지연'][i]} disabled={busy || order.status !== 'PENDING_PAYMENT'}
+            <Button key={outcome} label={['모의 결제 승인', '모의 결제 거절', '모의 결제 지연'][i]} disabled={busy || pg.active || order.status !== 'PENDING_PAYMENT'}
               onPress={() => void run(async () => {
                 const result = await api.payMock(order.id, outcome); setMessage(`모의 처리 ${result.status} · 서버 주문 상태를 확인합니다.`);
                 await refreshCheckout();
               })} />) : <Text>이 앱 실행에서는 모의 결제 버튼이 비활성입니다.</Text>}
+          {pgMock ? <>
+            <Text>PG 브라우저 모의 결제는 외부 브라우저에서 결과를 고른 뒤 앱으로 돌아옵니다. 실제 청구는 없습니다.</Text>
+            <Button label="PG 브라우저 모의 결제" disabled={busy || pg.active || order.status !== 'PENDING_PAYMENT'} onPress={() => void pg.start(order.id)} />
+          </> : null}
           <Button label="주문 상태 재조회" disabled={busy} onPress={() => void run(refreshCheckout)} />
         </> : null}
+        {pg.waiting ? <><Text>브라우저에서 결제를 마치면 결과를 확인합니다.</Text>
+          <Button label="PG 결제 취소" onPress={() => void pg.stop()} /></> : null}
+        {pg.unconfirmed ? <Button label="서버 처리 재확인" disabled={busy || pg.active} onPress={() => void pg.recheck()} /> : null}
       </> : null}
       {screen === 'orders' ? <>
         <Text style={styles.heading}>본인 결제 완료 주문·배송</Text>

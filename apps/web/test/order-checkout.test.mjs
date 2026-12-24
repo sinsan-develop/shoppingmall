@@ -62,6 +62,16 @@ test('pending order shows an explicitly labeled mock action but paid order does 
   assert.doesNotMatch(paid, /모의 결제 승인 시험/);
 });
 
+test('PG 브라우저 결제 영역은 결제 대기 주문에만 보인다', () => {
+  const base = { items: [], edits: {}, busy: '', message: '', loading: false, onEdit() {}, onSave() {}, onRemove() {}, onSubmitOrder() {},
+    reservation: { id: 'r1', status: 'ACTIVE', expiresAt: '2026-10-05T00:00:00Z', lines: [], quote: { shipments: [], goodsWon: 23000, shippingWon: 3000, totalWon: 26000 } },
+    pgPayment: createElement('p', null, 'PG 결제 영역') };
+  const order = { id: 'o1', reservationId: 'r1', status: 'PENDING_PAYMENT', payableWon: 26000, expiresAt: '2026-10-05T00:00:00Z', shipments: [] };
+  const show = (status) => renderToStaticMarkup(createElement(CartView, { ...base, pendingOrder: { ...order, status } }));
+  assert.match(show('PENDING_PAYMENT'), /PG 결제 영역/);
+  for (const status of ['PAID', 'EXPIRED']) assert.doesNotMatch(show(status), /PG 결제 영역/);
+});
+
 test('pending order request keeps its key for safe retry and never claims payment', async () => {
   const key = randomUUID();
   const values = new Map([['owool-checkout-order-key', key]]);

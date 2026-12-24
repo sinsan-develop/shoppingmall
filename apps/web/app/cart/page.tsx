@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { couponTerms, orderRefusal, orderRefused, quoteFailure, readable, shipmentLabels,
   type PromotionRule } from './coupon-text';
+import { pgMockEnabled, PgMockPayment } from '../../components/PgMockPayment';
 import PaidOrderHistory, { fetchPaidOrder } from './paid-order-history';
 
 type CartItem = { optionId: string; productId: string; title: string; optionName: string;
@@ -50,7 +51,7 @@ type ViewProps = { items: CartItem[]; quote?: Quote; edits: Record<string, numbe
   mockOutcome?: MockOutcome; onMockOutcomeChange?: (outcome: MockOutcome) => void;
   paymentAttempt?: PaymentAttempt; refundCases?: RefundCase[]; refundBusy?: boolean;
   refundMessage?: string; onRefundRequest?: (input: RefundRequestInput) => void;
-  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode };
+  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode; pgPayment?: ReactNode };
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
@@ -314,7 +315,7 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
   addresses = [], selectedAddressId = '', onAddressChange, onSubmitOrder, pendingOrder,
   orderPayableWon, showMockPayment = false, onMockPayment, mockOutcome = 'approve',
   onMockOutcomeChange, paymentAttempt, refundCases, refundBusy = false, refundMessage = '',
-  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory }: ViewProps) {
+  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory, pgPayment }: ViewProps) {
   const shownRefundOrder = refundOrder ?? pendingOrder;
   const active = reservation?.status === 'ACTIVE';
   const currentPendingOrder = pendingOrder?.reservationId === reservation?.id ? pendingOrder : undefined;
@@ -409,6 +410,7 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
               mockOutcome === 'decline' ? '거절' : '지연'} 시험</button>
           {paymentAttempt ? <p role="status">모의 결제 시도 {paymentAttempt.status} · {won(paymentAttempt.amountWon)}</p> : null}
         </div> : null}
+        {currentPendingOrder.status === 'PENDING_PAYMENT' ? pgPayment : null}
       </div> : <>
         <label htmlFor="checkout-address">받는 분 배송지</label>
         <select id="checkout-address" value={selectedAddressId} disabled={!!busy}
@@ -868,6 +870,10 @@ export default function CartPage() {
     onSubmitOrder={() => void submitOrder()} pendingOrder={pendingOrder}
     showMockPayment={showMockPayment} onMockPayment={(outcome) => void submitMockPayment(outcome)}
     mockOutcome={mockOutcome} onMockOutcomeChange={setMockOutcome} paymentAttempt={paymentAttempt}
+    pgPayment={pgMockEnabled && pendingOrder ? <PgMockPayment key={pendingOrder.id} orderId={pendingOrder.id}
+      disabled={refundBusy || (!!busy && busy !== 'pg')} onBusy={(value) => setBusy(value ? 'pg' : '')}
+      onOrder={(order, text) => { setMessage(text); setPendingOrder((old) =>
+        (old && old.id === order.id ? { ...(order as PendingOrder), reservationId: old.reservationId } : old)); }} /> : null}
     refundCases={refundCases} refundBusy={refundBusy || !!busy} refundMessage={refundMessage}
     refundOrder={refundOrder}
     refundOrderHistory={apiOrigin ? <PaidOrderHistory apiBase={apiOrigin} disabled={refundBusy || !!busy}

@@ -16,6 +16,8 @@ import { PromotionAdminController } from './promotions/admin.controller.js';
 import { CustomerPromotionController } from './promotions/customer.controller.js';
 import { CustomerOrderController } from './orders/customer.controller.js';
 import { AdminRefundController } from './refunds/admin.controller.js';
+import { PgMockController } from './payments/pg-mock-controller.js';
+import { PgMockService } from './payments/pg-mock-service.js';
 import { CustomerRefundController } from './refunds/customer.controller.js';
 import { SellerFulfillmentController } from './fulfillment/seller.controller.js';
 import { AdminFulfillmentController } from './fulfillment/admin.controller.js';
@@ -39,6 +41,6 @@ import { AdminSettlementController, SellerSettlementController } from './settlem
   AdminSupportReviewController, PublicSupportReviewController, CustomerSupportClaimController,
   SellerSupportClaimController, AdminSupportClaimController, AdminMonitoringController,
   AdminSettlementController, SellerSettlementController, AdminDeletionRequestController,
-  CustomerPushDeviceController],
-  providers: [DatabaseService, KakaoMockService] })
+  CustomerPushDeviceController, PgMockController],
+  providers: [DatabaseService, KakaoMockService, PgMockService] })
 export class AppModule {}
