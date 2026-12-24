@@ -142,9 +142,17 @@ export class CustomerApi {
   cancelKakaoMock(input:{transactionId:string;state:string;verifier:string}) {
     return this.request<{status:'cancelled';mockOnly:true}>('/auth/kakao-mock/cancel','POST',input,undefined,undefined,false);
   }
+  // 서버 세션이 남아 있을 수 있으면 로그아웃된 것처럼 보이지 않는다. 401은 이미 끝난 세션이다.
   async logout() {
-    try { return await this.request('/auth/logout', 'POST'); }
-    finally { this.keys.clear(); this.uploadKeys.clear(); this.onSessionExpired?.(); }
+    try { await this.request('/auth/logout', 'POST', undefined, undefined, undefined, false); }
+    catch (error) {
+      if (!(error instanceof CustomerApiError) || error.code !== 'unauthorized') {
+        throw new CustomerApiError(error instanceof CustomerApiError ? error.code : 'unavailable',
+          '로그아웃하지 못했습니다. 아직 로그인된 상태이니 다시 눌러 주세요.',
+          error instanceof CustomerApiError ? error.status : undefined);
+      }
+    }
+    this.keys.clear(); this.uploadKeys.clear(); this.onSessionExpired?.();
   }
   // Startup probes may finish after a newer login; they must not invalidate that session.
   me(notifySessionExpired = true) { return this.request<{ role: string }>('/auth/me', 'GET', undefined, undefined, undefined, notifySessionExpired); }

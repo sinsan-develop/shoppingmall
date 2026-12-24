@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { SettlementReportView, type SettlementReport } from './settlement-report';
+import { newId } from '../../lib/new-id';
 
 type Choice = { id: string; name: string; categoryId?: string };
 type Filter = { from: string; to: string; categoryId: string; sellerId: string };
@@ -211,7 +212,7 @@ export function SettlementPage({ role }: { role: Role }) {
       const occurredAt = seoulInputToIso(String(values.get('occurredAt') ?? ''));
       const signature = JSON.stringify([sellerId, amountWon, occurredAt, reason]);
       if (!commissionRetry.current || commissionRetry.current.signature !== signature) {
-        commissionRetry.current = { signature, requestId: crypto.randomUUID() };
+        commissionRetry.current = { signature, requestId: newId() };
       }
       setSaving(true); setError(''); setNotice('');
       const response = await fetch(`${apiOrigin}/admin/settlement/commissions`, {
@@ -242,7 +243,7 @@ export function SettlementPage({ role }: { role: Role }) {
     const reason = String(values.get('reason') ?? '').trim();
     const signature = JSON.stringify([originalEventId, direction, amountWon, reason]);
     if (!correctionRetry.current || correctionRetry.current.signature !== signature)
-      correctionRetry.current = { signature, requestId: crypto.randomUUID() };
+      correctionRetry.current = { signature, requestId: newId() };
     setSaving(true); setError(''); setNotice('');
     try {
       const response = await fetch(`${apiOrigin}/admin/settlement/corrections`, {

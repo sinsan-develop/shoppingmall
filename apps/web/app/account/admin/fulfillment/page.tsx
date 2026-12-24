@@ -5,6 +5,7 @@ import {
   appendUniqueFulfillments, createFulfillmentRequestCoordinator, fulfillmentFailureMessage,
   fulfillmentSaveDisposition, shouldReleaseFulfillmentKey,
 } from '../../fulfillment-ui';
+import { newId } from '../../../../lib/new-id';
 
 type FulfillmentStatus = 'READY' | 'PACKING' | 'DELAYED' | 'SHIPPED' | 'CANCELLED';
 type CarrierCode = 'cj_logistics' | 'korea_post' | 'hanjin' | 'lotte' | 'other';
@@ -311,7 +312,7 @@ export default function AdminFulfillmentPage() {
   async function write(url: string, method: 'PUT' | 'POST', body: object,
     identity: string, reload: () => Promise<boolean>, success: string, invalidates: string[]) {
     if (!apiOrigin || busy) return;
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity, key);
     for (const lane of invalidates) requests.current!.invalidate(lane);
     const request = requests.current!.begin('mutation');

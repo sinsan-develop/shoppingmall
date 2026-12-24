@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { reviewActionLabel, reviewActorRoleLabel, reviewScanStatusLabel,
   reviewStatusLabel } from '../../../support-review-labels';
+import { newId } from '../../../../../lib/new-id';
 
 type Summary = { id: string; productId: string; confirmationId: string;
   rating: number; body: string; status: string; version: number;
@@ -175,7 +176,7 @@ export default function AdminSupportReviewsPage() {
     const body = action === 'approve' ? { version: selected.version } : { reason };
     const path = `${apiOrigin}/admin/support/reviews/${encodeURIComponent(selected.id)}/${action}`;
     const identity = `${path}|${JSON.stringify(body)}`;
-    const key = decisionKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = decisionKeys.current.get(identity) ?? newId();
     decisionKeys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {

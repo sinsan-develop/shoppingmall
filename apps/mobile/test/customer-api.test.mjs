@@ -183,6 +183,22 @@ test('session expiry requests login without leaking server error body', async t 
   assert.equal(expired, 1);
 });
 
+test('failed logout keeps the session and request keys while success or an already ended session signs out', async t => {
+  let status = 503; let sequence = 0;
+  const { base, requests } = await serve(t, (req, res) => json(res, { status: 'ok' }, req.url === '/auth/logout' ? status : 200));
+  const api = client(base, { createKey: () => ++sequence === 1 ? key1 : key2 });
+  let expired = 0; api.onSessionExpired = () => { expired++; };
+  const input = { reservationId: key1, addressId: key2, expectedPayableWon: 9000, selections: {} };
+  await api.submitOrder(input);
+  await assert.rejects(api.logout(), error => error.code === 'unavailable' && error.status === 503 &&
+    /로그아웃하지 못했습니다/.test(error.message));
+  assert.equal(expired, 0);
+  await api.submitOrder(input);
+  assert.deepEqual(requests.filter(item => item.path === '/customer/checkout/orders').map(item => item.key), [key1, key1]);
+  status = 401; await api.logout(); assert.equal(expired, 1);
+  status = 200; await api.logout(); assert.equal(expired, 2);
+});
+
 test('silent startup session expiry preserves newer request keys while normal expiry still clears them', async t => {
   const { base, requests } = await serve(t, (req, res) => json(res, {}, req.url === '/auth/me' ? 401 : 200));
   let sequence = 0; const api = client(base, { createKey: () => ++sequence === 1 ? key1 : key2 });

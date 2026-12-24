@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { newId } from '../../../lib/new-id';
 
 type PublicAnswer = { questionId: string; question: string; answer: string };
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
@@ -47,7 +48,7 @@ export function ProductQuestions({ productId,title }: { productId: string; title
       return;
     }
     const identity = `${productId}|${text}`;
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {

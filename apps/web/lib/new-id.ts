@@ -1,5 +1,5 @@
-/** getRandomValues works on the HTTP-only development origin where randomUUID is unavailable. */
-export function newHomeId(randomBytes: (bytes: Uint8Array) => Uint8Array = (bytes) => crypto.getRandomValues(bytes)) {
+/** getRandomValues works on the plain HTTP addresses where randomUUID is unavailable. */
+export function newId(randomBytes: (bytes: Uint8Array) => Uint8Array = (bytes) => crypto.getRandomValues(bytes)) {
   const bytes = randomBytes(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;

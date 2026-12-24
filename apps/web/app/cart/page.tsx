@@ -5,6 +5,7 @@ import { couponTerms, orderRefusal, orderRefused, quoteFailure, readable, shipme
   type PromotionRule } from './coupon-text';
 import { pgMockEnabled, PgMockPayment } from '../../components/PgMockPayment';
 import PaidOrderHistory, { fetchPaidOrder } from './paid-order-history';
+import { newId } from '../../lib/new-id';
 
 type CartItem = { optionId: string; productId: string; title: string; optionName: string;
   quantity: number; unitPriceWon: number | null; availability: 'available' | 'unavailable' };
@@ -73,7 +74,7 @@ export async function startRefundRequest(apiBase: string,
   const signature = JSON.stringify({ orderId, ...input });
   if (storage.getItem(refundInputKey) !== signature) storage.removeItem(refundRequestKey);
   storage.setItem(refundInputKey, signature);
-  const key = storage.getItem(refundRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(refundRequestKey) ?? newId();
   storage.setItem(refundRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders/${encodeURIComponent(orderId)}/refund-cases`, {
     method: 'POST', credentials: 'include', headers: {
@@ -97,7 +98,7 @@ export async function startMockPaymentRequest(apiBase: string,
   const signature = JSON.stringify({ orderId, testOutcome });
   if (storage.getItem(paymentInputKey) !== signature) storage.removeItem(paymentRequestKey);
   storage.setItem(paymentInputKey, signature);
-  const key = storage.getItem(paymentRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(paymentRequestKey) ?? newId();
   storage.setItem(paymentRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders/${encodeURIComponent(orderId)}/payment-attempts`, {
     method: 'POST', credentials: 'include', headers: {
@@ -127,7 +128,7 @@ export async function submitOrderRequest(apiBase: string,
   const prior = storage.getItem(orderInputKey);
   if (prior && prior !== signature) storage.removeItem(orderRequestKey);
   storage.setItem(orderInputKey, signature);
-  const key = storage.getItem(orderRequestKey) ?? crypto.randomUUID();
+  const key = storage.getItem(orderRequestKey) ?? newId();
   storage.setItem(orderRequestKey, key);
   const response = await send(`${apiBase}/customer/checkout/orders`, {
     method: 'POST', credentials: 'include', headers: {
@@ -168,7 +169,7 @@ type ReservationStartResult = { kind: 'conflict' } |
 export async function startReservationRequest(apiBase: string,
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   send: typeof fetch = fetch): Promise<ReservationStartResult> {
-  const key = storage.getItem(requestStorageKey) ?? crypto.randomUUID();
+  const key = storage.getItem(requestStorageKey) ?? newId();
   storage.setItem(requestStorageKey, key);
   const response = await send(`${apiBase}/customer/checkout/reservations`, {
     method: 'POST', credentials: 'include', headers: { 'idempotency-key': key },

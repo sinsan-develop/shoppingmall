@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PrivateImage } from '../private-image';
+import { newId } from '../../../lib/new-id';
 
 type Line = { productId: string; optionId: string; productName: string;
   optionName: string; quantity: number; remainingQuantity: number };
@@ -81,7 +82,7 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
   const [busy,setBusy] = useState(false);
   const [message,setMessage] = useState('');
   const keys = useRef(new Map<string,string>());
-  const imageKeys = useRef(createReviewImageUploadKeys(() => crypto.randomUUID()));
+  const imageKeys = useRef(createReviewImageUploadKeys(() => newId()));
   const confirmationPath = `${apiOrigin}/customer/support/confirmations`;
 
   useEffect(() => {
@@ -122,7 +123,7 @@ export function CustomerSupportLine({ orderId,shipmentOrderId,status,line }: {
 
   async function send(path: string,method: 'POST' | 'PUT',body: object) {
     const identity = `${path}|${JSON.stringify(body)}`;
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity,key);
     const response = await fetch(path, { method,credentials: 'include',headers: {
       'content-type': 'application/json','idempotency-key': key },body: JSON.stringify(body),

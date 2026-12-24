@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { newHomeId } from '../admin/home/ids';
+import { newId } from '../../../lib/new-id';
 
 export type Address = {
   id: string; label: string; recipientName: string; phone: string;
@@ -9,7 +9,7 @@ type Attempt = { body: string; requestId: string };
 
 /** 응답을 못 받고 같은 내용을 다시 저장하면 같은 요청 번호를 써서 서버가 한 건으로 처리하게 한다. */
 export function addressAttempt(previous: Attempt | undefined, body: string,
-  createId: () => string = () => newHomeId()): Attempt {
+  createId: () => string = () => newId()): Attempt {
   return previous?.body === body ? previous : { body, requestId: createId() };
 }
 

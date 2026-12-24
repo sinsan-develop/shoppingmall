@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { claimActionLabel, claimActorRoleLabel, claimEventReasonLabel,
   claimKindLabel, claimReasonCodeLabel, claimStatusLabel } from '../../../support-claim-labels';
+import { newId } from '../../../../../lib/new-id';
 
 type Summary = { id: string; productId: string; shipmentOrderId: string;
   kind: string; reasonCode: string; status: string; createdAt: string };
@@ -187,7 +188,7 @@ export default function AdminSupportClaimsPage() {
     if (!apiOrigin || !selected || busy) return;
     const body = { decision,reason,version: selected.version };
     const identity = `${selected.id}|${JSON.stringify(body)}`;
-    const key = decisionKeys.current.get(identity) ?? crypto.randomUUID();
+    const key = decisionKeys.current.get(identity) ?? newId();
     decisionKeys.current.set(identity,key);
     setBusy(true); setMessage('');
     try {

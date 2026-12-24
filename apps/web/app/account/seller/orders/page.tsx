@@ -5,6 +5,7 @@ import {
   appendUniqueFulfillments, createFulfillmentRequestCoordinator, fulfillmentFailureMessage,
   fulfillmentSaveDisposition, shouldReleaseFulfillmentKey,
 } from '../../fulfillment-ui';
+import { newId } from '../../../../lib/new-id';
 
 type FulfillmentStatus = 'READY' | 'PACKING' | 'DELAYED' | 'SHIPPED' | 'CANCELLED';
 type CarrierCode = 'cj_logistics' | 'korea_post' | 'hanjin' | 'lotte' | 'other';
@@ -239,7 +240,7 @@ export default function SellerFulfillmentPage() {
   async function transition(input: SellerTransition) {
     if (!apiOrigin || !selected || busy) return;
     const identity = `${selected.shipmentOrderId}|${JSON.stringify(input)}`;
-    const key = keys.current.get(identity) ?? crypto.randomUUID();
+    const key = keys.current.get(identity) ?? newId();
     keys.current.set(identity, key);
     requests.current!.invalidate('list');
     requests.current!.invalidate('detail');

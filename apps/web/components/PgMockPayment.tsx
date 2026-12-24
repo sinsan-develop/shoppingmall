@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPgMockClient, parsePgMockAuthorize, parsePgMockReturn, PgMockHttpError, pgMockText,
   type PgMockOrder, type PgMockResult } from '../lib/pg-mock-client';
+import { newId } from '../lib/new-id';
 
 const api = process.env.NEXT_PUBLIC_API_ORIGIN ?? 'http://127.0.0.1:9092'; const origin = 'http://127.0.0.1:9091';
 export const pgMockEnabled = process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_ENABLE_PG_MOCK_BROWSER === '1';
@@ -26,7 +27,7 @@ export function PgMockPayment({ orderId, disabled, onBusy, onOrder }: { orderId:
   useEffect(() => {
     if (!pgMockEnabled || window.location.origin !== origin) return;
     let active = true;
-    const current = createPgMockClient({ webOrigin: origin, send, randomBytes: () => crypto.getRandomValues(new Uint8Array(32)), createKey: () => crypto.randomUUID(),
+    const current = createPgMockClient({ webOrigin: origin, send, randomBytes: () => crypto.getRandomValues(new Uint8Array(32)), createKey: () => newId(),
       digest: async (text) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))) });
     client.current = current;
     const close = () => { popup.current?.close(); popup.current = null; if (active) { setWaiting(false); setWorking(false); latest.current.onBusy(false); } };

@@ -1216,6 +1216,18 @@ test('paid or expired checkout refresh frees cart controls for another purchase'
     assert.equal(text(tree).includes('PENDING_PAYMENT'), false);
   }
 });
+test('logout without a connection says it failed, stays signed in and can be retried', async t => {
+  const { tree, status } = await ready(t, { '/auth/logout': 'disconnect' });
+  await login(tree);
+  await act(async () => { button(tree, '로그아웃').props.onPress(); });
+  await until(() => text(tree).includes('로그아웃하지 못했습니다'));
+  assert.equal(button(tree, '구매자 로그인'), undefined);
+  await until(() => button(tree, '로그아웃')?.props.disabled === false);
+  delete status['/auth/logout'];
+  await act(async () => { button(tree, '로그아웃').props.onPress(); });
+  await until(() => button(tree, '구매자 로그인') !== undefined);
+  assert.equal(text(tree).includes('로그아웃하지 못했습니다'), false);
+});
 test('logout removes the prior account email from login input', async t => {
   const { tree } = await ready(t);
   await login(tree);
