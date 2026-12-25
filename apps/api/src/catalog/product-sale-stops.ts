@@ -81,7 +81,8 @@ export class ProductSaleStops {
       const client = await this.pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [actor.accountId]);
+        // NO KEY UPDATE: stock and product approvals hold the product and then reference this operator.
+        await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [actor.accountId]);
         const products = await client.query<{ id: string }>(
           `SELECT DISTINCT r.product_id AS id FROM product_options o
            JOIN product_revisions r ON r.id=o.revision_id WHERE o.id=ANY($1::uuid[])`, [candidate]);

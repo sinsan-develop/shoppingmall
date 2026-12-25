@@ -76,9 +76,11 @@ export async function submitPendingOrderWithDisposition(pool: Pool, accountId: s
       await client.query('COMMIT');
       return { view: prior, created: false };
     }
+    // Only read here: sale stops and payments lock products before the reservation, so the
+    // promotion hold below locks and rechecks it after lockOptions.
     const reservation = await client.query<{ expiresAt: Date; status: string }>(
       `SELECT expires_at AS "expiresAt",status FROM checkout_reservations
-       WHERE id=$1 AND account_id=$2 FOR UPDATE`, [input.reservationId, accountId]);
+       WHERE id=$1 AND account_id=$2`, [input.reservationId, accountId]);
     const hold = reservation.rows[0];
     if (!hold || hold.status !== 'ACTIVE' || hold.expiresAt <= new Date())
       throw new Error('Reservation unavailable');
@@ -182,8 +184,13 @@ export async function submitPendingOrderWithDisposition(pool: Pool, accountId: s
     return { view: order, created: true };
   } catch (error) {
     await client.query('ROLLBACK');
-    if (error && typeof error === 'object' && 'code' in error && error.code === '23505')
-      throw new Error('Order conflict');
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    // 40001 also covers a retry racing its own first request, which must stay retryable. Refuse
+    // only when the reservation was cancelled meanwhile, for example by a sale stop, without an order.
+    if (code === '23505' || (code === '40001' && (await client.query(
+      `SELECT 1 FROM checkout_reservations h WHERE h.id=$1 AND h.status='CANCELLED' AND NOT EXISTS
+        (SELECT 1 FROM checkout_orders o WHERE o.reservation_id=h.id)`,
+      [input.reservationId])).rowCount)) throw new Error('Order conflict');
     throw error;
   } finally { client.release(); }
 }

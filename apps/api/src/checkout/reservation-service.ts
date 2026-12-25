@@ -76,6 +76,13 @@ export class CheckoutReservations {
     }
   }
 
+  /** Sale stops, payments and order submission lock products before the reservation row. */
+  private async lockReservedOptions(client: PoolClient, reservationId: string): Promise<void> {
+    const lines = await client.query<{ option_id: string }>(
+      'SELECT option_id FROM checkout_reservation_lines WHERE reservation_id=$1', [reservationId]);
+    await this.lockOptions(client, lines.rows.map((line) => line.option_id));
+  }
+
   private async terminate(client: PoolClient, row: ReservationRow,
     status: 'EXPIRED' | 'RELEASED' | 'CANCELLED', reason?: string,
     actorAccountId = row.account_id, activeRole: 'customer' | 'admin' = 'customer'): Promise<ReservationRow> {
@@ -132,6 +139,7 @@ export class CheckoutReservations {
   /** The order expiry worker reuses the same stock/deferred-target and audit transition. */
   async expireInTransaction(client: PoolClient, accountId: string, reservationId: string): Promise<void> {
     await this.lockAccount(client, accountId);
+    await this.lockReservedOptions(client, reservationId);
     const found = await client.query<ReservationRow>(`SELECT * FROM checkout_reservations
       WHERE id=$1 AND account_id=$2 FOR UPDATE`, [reservationId, accountId]);
     if (found.rows[0]?.status === 'ACTIVE') await this.terminate(client, found.rows[0], 'EXPIRED');
@@ -283,6 +291,7 @@ export class CheckoutReservations {
       const found = await client.query<ReservationRow>(
         'SELECT * FROM checkout_reservations WHERE id=$1', [id]);
       if (!found.rowCount) return null;
+      await this.lockReservedOptions(client, id);
       const current = await client.query<ReservationRow>(
         'SELECT * FROM checkout_reservations WHERE id=$1 FOR UPDATE', [id]);
       if (current.rows[0].status !== 'ACTIVE') return this.view(client, current.rows[0]);

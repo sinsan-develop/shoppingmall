@@ -7,7 +7,7 @@ import { runQaCatalogFixture } from '../scripts/qa-catalog-fixture.ts';
 import { CheckoutReservations } from '../src/checkout/reservation-service.ts';
 import { skipWithoutOrderSchema } from './order-schema-guard.mjs';
 
-test('admin cancellation locks reservation before its options, matching order submission', {
+test('admin cancellation locks products before its reservation, matching order submission', {
   skip: !process.env.DATABASE_URL,
 }, async (context) => {
   const runId = randomBytes(4).toString('hex');
@@ -25,18 +25,18 @@ test('admin cancellation locks reservation before its options, matching order su
       WHERE identifier=ANY($1::text[])`, [names.emails])).rows;
     const buyerId = ids.find((row) => row.identifier === names.emails[0]).account_id;
     const adminId = ids.find((row) => row.identifier === names.emails[4]).account_id;
-    const optionId = (await pool.query(`SELECT o.id FROM product_options o
-      JOIN product_revisions r ON r.id=o.revision_id WHERE r.title=$1`,
-    [`qa-${runId}-고추`])).rows[0].id;
+    const { optionId, productId } = (await pool.query(`SELECT o.id AS "optionId",r.product_id AS "productId"
+      FROM product_options o JOIN product_revisions r ON r.id=o.revision_id WHERE r.title=$1`,
+    [`qa-${runId}-고추`])).rows[0];
     await pool.query('INSERT INTO customer_cart_items(account_id,option_id,quantity) VALUES ($1,$2,1)',
       [buyerId, optionId]);
     reservationId = (await new CheckoutReservations(pool).start(buyerId, randomUUID())).id;
     anchor = await pool.connect();
     await anchor.query('BEGIN');
-    await anchor.query('SELECT id FROM checkout_reservations WHERE id=$1 FOR UPDATE', [reservationId]);
+    await anchor.query('SELECT id FROM products WHERE id=$1 FOR UPDATE', [productId]);
     const cancellation = new CheckoutReservations(cancellingPool).cancel(adminId, reservationId,
       'QA lock ordering');
-    let waited = false; let optionLocked = false;
+    let waited = false; let reservationLocked = false;
     try {
       const until = Date.now() + 3000;
       while (Date.now() < until) {
@@ -48,8 +48,8 @@ test('admin cancellation locks reservation before its options, matching order su
       if (waited) {
         await anchor.query("SET LOCAL lock_timeout='300ms'");
         try {
-          await anchor.query('SELECT id FROM product_options WHERE id=$1 FOR UPDATE', [optionId]);
-          optionLocked = true;
+          await anchor.query('SELECT id FROM checkout_reservations WHERE id=$1 FOR UPDATE', [reservationId]);
+          reservationLocked = true;
         } catch (error) {
           if (error?.code !== '55P03') throw error;
         }
@@ -59,8 +59,8 @@ test('admin cancellation locks reservation before its options, matching order su
       anchor.release(); anchor = undefined;
     }
     assert.equal((await cancellation).status, 'CANCELLED');
-    assert.equal(waited, true, 'admin cancellation must reach a reservation lock wait');
-    assert.equal(optionLocked, true, 'reservation-first lock order must leave options free');
+    assert.equal(waited, true, 'admin cancellation must reach a product lock wait');
+    assert.equal(reservationLocked, true, 'product-first lock order must leave the reservation free');
   } finally {
     if (anchor) { await anchor.query('ROLLBACK'); anchor.release(); }
     if (reservationId) {
