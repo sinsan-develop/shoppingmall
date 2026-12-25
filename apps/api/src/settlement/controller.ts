@@ -78,7 +78,8 @@ export class AdminSettlementController {
     try {
       return await completeSellerPeriodTransaction(pool, accountId, body as CompleteSellerPeriodInput);
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === '23P01')
+      // Two overlapping completions inserted at once wait for each other, so one of them ends as a deadlock.
+      if (error && typeof error === 'object' && 'code' in error && (error.code === '23P01' || error.code === '40P01'))
         throw new ConflictException({ status: 'settlement_period_overlap' });
       if (error instanceof Error && error.message === 'Settlement content changed')
         throw new ConflictException({ status: 'settlement_content_changed' });

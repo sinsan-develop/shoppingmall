@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { AuthRepository } from '../src/auth/repository.ts';
 import { provisionInitialAdmin, completeAdminSetup } from '../src/auth/onboarding.ts';
 import { runInitialAdminCli } from '../scripts/provision-initial-admin.ts';
+import { outcomes, overlap } from '../test-support/lock-order.mjs';
 
 const systemId = process.env.AUTH_ADMIN_TEST_DB_SYSTEM_ID;
 const expectedDatabase = 'shoppingmall_auth_admin_1010';
@@ -183,5 +184,41 @@ test('an existing admin grant without an email identity still blocks initial pro
     await fixtureLock.query("SELECT pg_advisory_unlock(hashtext('auth-admin-qa-fixture'))");
     fixtureLock.release();
     await pool.end();
+  }
+});
+
+test('resending the admin link while the owner completes the setup leaves one working admin', {
+  skip: !systemId,
+}, async () => {
+  const pool = await isolatedPool();
+  const fixtureLock = await pool.connect();
+  await fixtureLock.query("SELECT pg_advisory_lock(hashtext('auth-admin-qa-fixture'))");
+  const email = `admin+${randomUUID()}@example.invalid`;
+  const password = 'isolated-owner-password-123';
+  const now = new Date();
+  const source = `qa-${randomUUID()}`;
+  const messages = [];
+  const env = { AUTH_DELIVERY_MODE: 'mock', APP_ENV: 'development', API_HOST: '127.0.0.1',
+    AUTH_LINK_ORIGIN: 'http://127.0.0.1:9091' };
+  const original = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const provision = (db) => provisionInitialAdmin(db, { email, ownerConfirmed: true, operatorId: 'qa-operator',
+    source, now, mockSink: async (message) => messages.push(message) });
+  try {
+    await provision(pool);
+    const token = new URL(messages[0].url).hash.slice('#token='.length);
+    const results = await overlap(pool, /^SELECT disabled_at FROM accounts WHERE id=\$1 FOR/,
+      provision, () => completeAdminSetup(pool, token, password, now, source), { mustWait: false });
+    // 설정이 먼저 끝나므로 재발송은 이미 있는 관리자로 거절된다
+    assert.deepEqual(outcomes(results), ['Initial admin exists', 'ok']);
+    assert.ok((await new AuthRepository(pool).loginEmail(email, password, 'admin')).token);
+  } finally {
+    await removeFixture(pool, email);
+    await fixtureLock.query("SELECT pg_advisory_unlock(hashtext('auth-admin-qa-fixture'))");
+    fixtureLock.release();
+    await pool.end();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
   }
 });

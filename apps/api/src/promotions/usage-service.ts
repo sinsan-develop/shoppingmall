@@ -98,7 +98,7 @@ export class PromotionUsageService {
         !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime()))
       throw new Error('Invalid promotion selection');
     const requested = parseSelections(selections);
-    const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
     if (!account.rowCount) throw new Error('Promotion unavailable');
     const reservation = await client.query<{ status: string; expiresAt: Date }>(
       `SELECT status,expires_at AS "expiresAt" FROM checkout_reservations

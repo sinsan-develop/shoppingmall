@@ -69,7 +69,7 @@ export async function snapshotFulfillmentAssignments(client: PoolClient,
     `SELECT r.seller_id AS "sellerId" FROM account_roles r
      JOIN accounts a ON a.id=r.account_id
      WHERE r.role='seller' AND r.seller_id=ANY($1::uuid[]) AND a.disabled_at IS NULL
-     ORDER BY r.seller_id,r.id FOR SHARE OF r,a`, [ownerIds],
+     ORDER BY r.seller_id,r.id FOR SHARE OF r FOR KEY SHARE OF a`, [ownerIds],
   );
   const activeOwners = new Set(grants.rows.map((row) => row.sellerId));
   if (ownerIds.some((sellerId) => !activeOwners.has(sellerId))) {

@@ -48,7 +48,7 @@ export async function provisionInitialAdmin(pool: Pool, input: InitialAdminInput
     }
     if (grants.rowCount === 1) {
       accountId = grants.rows[0].account_id;
-      const account = await client.query('SELECT disabled_at FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+      const account = await client.query('SELECT disabled_at FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
       const identity = await client.query(`SELECT identifier,password_hash,verified_at FROM account_identities
         WHERE account_id=$1 AND kind='email' FOR UPDATE`, [accountId]);
       if (account.rowCount !== 1 || account.rows[0].disabled_at || identity.rowCount !== 1 ||

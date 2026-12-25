@@ -65,7 +65,8 @@ export class InventoryService {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [actor.accountId]);
+      // The product lock below serializes stock; ordering customers hold it while reading this account.
+      await client.query('SELECT id FROM accounts WHERE id=$1 FOR KEY SHARE', [actor.accountId]);
       const option = await client.query<{ product_id: string }>(
         `SELECT r.product_id FROM product_options o
          JOIN product_revisions r ON r.id=o.revision_id WHERE o.id=$1`, [optionId],

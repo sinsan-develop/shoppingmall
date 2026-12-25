@@ -24,7 +24,7 @@ export async function quoteReservation(pool: Pool, accountId: string, id: string
 export async function quoteReservationInTransaction(pool: Pool, client: PoolClient,
   accountId: string, id: string): Promise<ShipmentQuote> {
   if (!uuid.test(accountId) || !uuid.test(id)) throw new Error('Invalid reservation request');
-  const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+  const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
   if (account.rowCount !== 1) throw new Error('Reservation unavailable');
   const hold = await client.query<{ valid: boolean }>(
     `SELECT status='ACTIVE' AND expires_at>clock_timestamp() AS valid
