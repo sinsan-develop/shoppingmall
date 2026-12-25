@@ -34,9 +34,12 @@ function normalizeDecisionLines(lines: DecisionLine[]) {
       (index > 0 && normalized[index - 1].optionId === optionId))) throw new Error('Invalid refund decision');
   return normalized;
 }
+// NO KEY UPDATE still serializes the same actor but lets audit records reference the account.
+// FOR UPDATE would block work that already holds the order this decision is about to wait for.
 async function requireRole(client: PoolClient, accountId: string, role: Role) {
   const found = await client.query(`SELECT a.id FROM accounts a JOIN account_roles r ON r.account_id=a.id
-    WHERE a.id=$1 AND a.disabled_at IS NULL AND r.role=$2 FOR UPDATE OF a`, [accountId, role]);
+    WHERE a.id=$1 AND a.disabled_at IS NULL AND r.role=$2
+    FOR NO KEY UPDATE OF a`, [accountId, role]);
   if (!found.rowCount) throw new Error('Refund unavailable');
 }
 
@@ -378,6 +381,11 @@ export async function recordVerifiedRefundEvent(pool: Pool, attemptId: string,
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
         [`${verified.provider}:${verified.eventId}`]);
+      // Decisions, claims and processing lock the order before its refund cases; do the same here.
+      // The event also references the reported order, so a mismatch locks both in ID order.
+      await client.query(`SELECT id FROM checkout_orders WHERE id=$2 OR id=(
+        SELECT c.checkout_order_id FROM refund_attempts a JOIN refund_cases c ON c.id=a.refund_case_id
+        WHERE a.id=$1) ORDER BY id FOR UPDATE`, [attemptId, verified.orderId]);
       const attempt = (await client.query<{ id: string; caseId: string; provider: string;
         providerRefundId: string; requestedWon: number; orderId: string }>(`SELECT a.id,
         a.refund_case_id AS "caseId",a.provider,a.provider_refund_id AS "providerRefundId",

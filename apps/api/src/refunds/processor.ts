@@ -49,8 +49,10 @@ async function review(client: PoolClient, caseId: string, attemptId: string, eve
 
 export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   if (!uuid.test(eventId)) throw new Error('Invalid refund event');
-  const anchor = (await pool.query<{ caseId: string; shipmentId: string; orderId: string }>(`SELECT
-    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId",c.checkout_order_id AS "orderId"
+  const anchor = (await pool.query<{ caseId: string; shipmentId: string; orderId: string;
+    decisionBy: string | null }>(`SELECT
+    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId",c.checkout_order_id AS "orderId",
+    c.decision_by AS "decisionBy"
     FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id
     JOIN refund_cases c ON c.id=a.refund_case_id WHERE e.id=$1`,
   [eventId])).rows[0];
@@ -58,6 +60,9 @@ export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Audit records reference the deciding admin. Admin work locks that account before orders and
+    // products, so take the reference lock first instead of waiting for it while holding them.
+    await client.query('SELECT id FROM accounts WHERE id=$1 FOR KEY SHARE', [anchor.decisionBy]);
     // Same order as refund decisions and claims: order first, then shipment. The reverse can deadlock.
     await client.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [anchor.orderId]);
     const shipment = (await client.query<{ status: string }>(`SELECT status FROM shipment_orders
@@ -179,12 +184,16 @@ export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
       `SELECT option_id AS "optionId",quantity,restock_mode AS "restockMode"
        FROM refund_case_lines WHERE refund_case_id=$1 ORDER BY option_id FOR UPDATE`, [target.id]);
     const restockLines = lines.rows.filter(({ restockMode }) => restockMode === 'on_hand_only');
+    // Settlement records reference every refunded product and option, restocked or not, so lock
+    // them all in the shared order: products, options, then inventory, each by ascending ID.
     // Sale-stop approval takes these same product locks. Validate every target before
     // restoring any stock so an unavailable line cannot leave a partly applied refund.
+    const optionIds = lines.rows.map(({ optionId }) => optionId);
     await client.query(`SELECT p.id FROM products p WHERE p.id IN (
       SELECT r.product_id FROM product_options o JOIN product_revisions r ON r.id=o.revision_id
-      WHERE o.id=ANY($1::uuid[])) ORDER BY p.id FOR UPDATE`,
-    [restockLines.map(({ optionId }) => optionId)]);
+      WHERE o.id=ANY($1::uuid[])) ORDER BY p.id FOR UPDATE`, [optionIds]);
+    await client.query('SELECT id FROM product_options WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [optionIds]);
     for (const line of restockLines) {
       const stock = await client.query(`SELECT i.option_id FROM inventory_levels i
         JOIN product_options o ON o.id=i.option_id JOIN product_revisions r ON r.id=o.revision_id

@@ -4,6 +4,8 @@ import test from 'node:test';
 import { Pool } from 'pg';
 import { MockRefundAdapter, NoChargeRefundAdapter } from '../src/refunds/mock-adapter.ts';
 import { processVerifiedRefundEvent } from '../src/refunds/processor.ts';
+import { processVerifiedPaymentEvent } from '../src/payments/processor.ts';
+import { startPaymentAttempt } from '../src/payments/service.ts';
 import { createRefundCase, decideRefundCase, getRefundCase,
   recordVerifiedRefundEvent } from '../src/refunds/service.ts';
 import { currentMigrationCount, assertOrderMutationQaTarget, skipWithoutFulfillmentSchema,
@@ -23,6 +25,8 @@ async function requireTask7Schema(context, pool) {
 }
 
 async function seedPaidOrder(pool) {
+  // 환불이 남기는 정산 사건은 지울 수 없으므로 지정한 격리 DB에서만 시험한다.
+  await assertOrderMutationQaTarget(pool, process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID);
   const ids = { accounts: [], categories: [] };
   for (const role of ['customer', 'admin', 'seller']) {
     const accountId = (await pool.query('INSERT INTO accounts DEFAULT VALUES RETURNING id')).rows[0].id;
@@ -146,6 +150,12 @@ async function cleanup(pool, ids) {
   }
   await pool.query('DELETE FROM product_revisions WHERE id=$1', [ids.revisionId]);
   await pool.query('DELETE FROM products WHERE id=$1', [ids.productId]);
+  if (ids.extraProduct) {
+    await pool.query(`DELETE FROM product_options WHERE revision_id IN
+      (SELECT id FROM product_revisions WHERE product_id=$1)`, [ids.extraProduct]);
+    await pool.query('DELETE FROM product_revisions WHERE product_id=$1', [ids.extraProduct]);
+    await pool.query('DELETE FROM products WHERE id=$1', [ids.extraProduct]);
+  }
   for (const categoryId of ids.categories) await pool.query('DELETE FROM product_categories WHERE id=$1', [categoryId]);
   await pool.query('DELETE FROM account_roles WHERE account_id=ANY($1::uuid[])', [ids.accounts]);
   await pool.query('DELETE FROM sellers WHERE id=$1', [ids.sellerId]);
@@ -434,6 +444,248 @@ test('refund processing takes the order lock before the shipment like every deci
     if (processing) await processing.catch(() => {});
     await cleanup(pool, ids); await pool.end();
   }
+});
+
+async function waitUntilBlocking(pool, pid) {
+  for (let i = 0; i < 80; i++) {
+    if ((await pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+      WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked`, [pid])).rows[0].blocked) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+// 관리자 작업은 계정 → 주문·상품 순으로 잠근다. 전량 환불은 감사 기록에 같은 관리자가 필요하므로 계정을 먼저 확보해야 한다
+test('full refund processing waits for the deciding admin before holding the order or stock', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids; let admin; let processing;
+  try {
+    ids = await seedPaidOrder(pool);
+    const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+      actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reasonCode: 'other',
+      reason: '전량 환불 잠금 순서', idempotencyKey: randomUUID() });
+    const decision = await decideRefundCase(pool, { adminAccountId: ids.adminId,
+      caseId: requested.id, idempotencyKey: randomUUID(), decision: 'approve', reason: '보유 확인',
+      preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
+      lines: [{ optionId: ids.optionId, restockMode: 'on_hand_only' }] },
+    { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+    const event = await recordVerifiedRefundEvent(pool, decision.attemptId,
+      new MockRefundAdapter().verify({ providerRefundId: decision.providerRefundId,
+        orderId: ids.orderId, paymentId: ids.paymentId, amountWon: decision.totalRefundWon,
+        outcome: 'SUCCEEDED' }));
+    admin = await pool.connect();
+    await admin.query('BEGIN');
+    const pid = (await admin.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await admin.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [ids.adminId]);
+    processing = processVerifiedRefundEvent(pool, event.id);
+    processing.catch(() => {});
+    assert.equal(await waitUntilBlocking(pool, pid), true, 'refund processing must wait for the admin');
+    // 기다리는 동안 주문이나 상품을 쥐고 있으면 여기서 55P03으로 실패한다
+    await admin.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE NOWAIT', [ids.orderId]);
+    await admin.query('SELECT id FROM products WHERE id=$1 FOR UPDATE NOWAIT', [ids.productId]);
+    await admin.query('COMMIT');
+    assert.equal((await processing).processingStatus, 'APPLIED');
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM audit_events
+      WHERE action='fulfillment.refund_cancelled' AND target_id=$1 AND actor_account_id=$2`,
+    [ids.shipmentId, ids.adminId])).rows[0].n, 1);
+  } finally {
+    if (admin) { await admin.query('ROLLBACK'); admin.release(); }
+    if (processing) await processing.catch(() => {});
+    await cleanup(pool, ids); await pool.end();
+  }
+});
+
+// 클레임 승인처럼 주문을 먼저 잠그고 같은 관리자의 감사 기록을 남기는 작업을 막지 않아야 한다
+test('a waiting refund decision does not block audit records of the same admin', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids; let holder; let deciding;
+  try {
+    ids = await seedPaidOrder(pool);
+    const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+      actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+      lines: [{ optionId: ids.optionId, quantity: 1 }], reasonCode: 'other',
+      reason: '결정 대기', idempotencyKey: randomUUID() });
+    holder = await pool.connect();
+    await holder.query('BEGIN');
+    const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await holder.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [ids.orderId]);
+    deciding = decideRefundCase(pool, { adminAccountId: ids.adminId, caseId: requested.id,
+      idempotencyKey: randomUUID(), decision: 'reject', reason: '대기 뒤 반려',
+      preShipmentConfirmed: false, lines: [] }, { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+    deciding.catch(() => {});
+    assert.equal(await waitUntilBlocking(pool, pid), true, 'the decision must wait for the order');
+    // 감사 기록의 계정 참조가 얻는 잠금과 같다. 막히면 서로 기다리게 된다
+    await holder.query('SELECT id FROM accounts WHERE id=$1 FOR KEY SHARE NOWAIT', [ids.adminId]);
+    await holder.query('COMMIT');
+    assert.equal((await deciding).status, 'REJECTED');
+  } finally {
+    if (holder) { await holder.query('ROLLBACK'); holder.release(); }
+    if (deciding) await deciding.catch(() => {});
+    await cleanup(pool, ids); await pool.end();
+  }
+});
+
+// 다른 작업이 첫 행을 쥐고 있는 동안 기다리는 쪽이 그 작업의 다음 행을 이미 쥐고 있으면 55P03으로 실패한다
+async function assertWaitsWithout(pool, held, work, probes) {
+  const holder = await pool.connect();
+  let running;
+  try {
+    await holder.query('BEGIN');
+    const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await holder.query(`SELECT 1 FROM ${held.table} WHERE ${held.column}=$1 FOR UPDATE`, [held.id]);
+    running = work();
+    running.catch(() => {});
+    // 잠금에 닿기 전에 끝나거나 실패하면 그 결과를 그대로 드러낸다
+    const blocked = await Promise.race([running.then(() => false), waitUntilBlocking(pool, pid)]);
+    assert.equal(blocked, true, `must wait for ${held.table}`);
+    for (const { table, column, id, mode = 'UPDATE' } of probes)
+      await holder.query(`SELECT 1 FROM ${table} WHERE ${column}=$1 FOR ${mode} NOWAIT`, [id]);
+    await holder.query('COMMIT');
+    return await running;
+  } finally {
+    await holder.query('ROLLBACK'); holder.release();
+    if (running) await running.catch(() => {});
+  }
+}
+
+async function approveRefund(pool, ids, lines) {
+  const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+    actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+    lines: lines.map(({ optionId }) => ({ optionId, quantity: 1 })), reasonCode: 'other',
+    reason: '잠금 순서', idempotencyKey: randomUUID() });
+  const decision = await decideRefundCase(pool, { adminAccountId: ids.adminId,
+    caseId: requested.id, idempotencyKey: randomUUID(), decision: 'approve', reason: '보유 확인',
+    preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED', lines },
+  { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+  const record = (orderId = ids.orderId) => recordVerifiedRefundEvent(pool, decision.attemptId,
+    new MockRefundAdapter().verify({ providerRefundId: decision.providerRefundId,
+      orderId, paymentId: ids.paymentId, amountWon: decision.totalRefundWon,
+      outcome: 'SUCCEEDED' }));
+  return { caseId: requested.id, attemptId: decision.attemptId, record };
+}
+
+// 환불 결정은 주문 → 같은 묶음의 환불 건 순으로 잠근다
+test('recording a refund result waits for the order before holding the refund case', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids;
+  try {
+    ids = await seedPaidOrder(pool);
+    const refund = await approveRefund(pool, ids, [{ optionId: ids.optionId, restockMode: 'none' }]);
+    const event = await assertWaitsWithout(pool,
+      { table: 'checkout_orders', column: 'id', id: ids.orderId }, () => refund.record(),
+      [{ table: 'refund_cases', column: 'id', id: refund.caseId },
+        { table: 'refund_attempts', column: 'id', id: refund.attemptId }]);
+    assert.equal(event.processingStatus, 'PENDING_PROCESSING');
+  } finally { await cleanup(pool, ids); await pool.end(); }
+});
+
+// 다른 주문의 환불 결정은 옵션 → 재고 순으로 잠근다
+test('refund processing waits for the option before holding its stock', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids;
+  try {
+    ids = await seedPaidOrder(pool);
+    const refund = await approveRefund(pool, ids,
+      [{ optionId: ids.optionId, restockMode: 'on_hand_only' }]);
+    const event = await refund.record();
+    const result = await assertWaitsWithout(pool,
+      { table: 'product_options', column: 'id', id: ids.optionId },
+      () => processVerifiedRefundEvent(pool, event.id),
+      [{ table: 'inventory_levels', column: 'option_id', id: ids.optionId }]);
+    assert.equal(result.processingStatus, 'APPLIED');
+  } finally { await cleanup(pool, ids); await pool.end(); }
+});
+
+// 예약과 결제는 상품을 번호 순으로 잠근다. 재입고하지 않는 상품도 정산 기록이 참조하므로 순서에 포함해야 한다
+test('refund processing locks products without restock in the shared product order', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids;
+  try {
+    ids = await seedPaidOrder(pool);
+    const firstProduct = `00000000-0000-4000-8000-${randomUUID().slice(-12)}`;
+    await pool.query('INSERT INTO products(id,seller_id,category_id) VALUES ($1,$2,$3)',
+      [firstProduct, ids.sellerId, ids.categories[0]]);
+    ids.extraProduct = firstProduct;
+    const revision = (await pool.query(`INSERT INTO product_revisions
+      (product_id,version,title,description,origin_label,shipping_mode,status,
+       proposed_by_account_id,reviewed_by_account_id,reviewed_at)
+      VALUES ($1,1,'재입고 없는 상품','환불 시험','시험 산지','seller_direct','approved',$2,$3,now())
+      RETURNING id`, [firstProduct, ids.sellerAccountId, ids.adminId])).rows[0].id;
+    const option = (await pool.query(`INSERT INTO product_options(revision_id,name,price_won)
+      VALUES ($1,'기본',100) RETURNING id`, [revision])).rows[0].id;
+    await pool.query(`INSERT INTO shipment_order_lines
+      (shipment_order_id,product_id,option_id,seller_id,product_name,option_name,
+       unit_price_won,quantity,goods_discount_won,goods_payable_won)
+      VALUES ($1,$2,$3,$4,'재입고 없는 상품','기본',100,1,0,100)`,
+    [ids.shipmentId, firstProduct, option, ids.sellerId]);
+    const refund = await approveRefund(pool, ids, [{ optionId: ids.optionId, restockMode: 'on_hand_only' },
+      { optionId: option, restockMode: 'none' }].sort((a, b) => a.optionId < b.optionId ? -1 : 1));
+    const event = await refund.record();
+    const result = await assertWaitsWithout(pool,
+      { table: 'products', column: 'id', id: firstProduct },
+      () => processVerifiedRefundEvent(pool, event.id),
+      [{ table: 'products', column: 'id', id: ids.productId }]);
+    assert.equal(result.processingStatus, 'APPLIED');
+    assert.equal((await pool.query('SELECT on_hand_quantity FROM inventory_levels WHERE option_id=$1',
+      [ids.optionId])).rows[0].on_hand_quantity, 8);
+  } finally { await cleanup(pool, ids); await pool.end(); }
+});
+
+// 결과가 다른 주문을 가리키면 기록이 두 주문을 모두 참조한다. 서로 엇갈린 결과가 겹쳐도 번호 순으로 잠가야 한다
+test('a mismatched refund result locks both referenced orders in ID order', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  const seeds = [];
+  try {
+    seeds.push(await seedPaidOrder(pool)); seeds.push(await seedPaidOrder(pool));
+    const [low, high] = [...seeds].sort((a, b) => a.orderId < b.orderId ? -1 : 1);
+    const refund = await approveRefund(pool, high, [{ optionId: high.optionId, restockMode: 'none' }]);
+    const event = await assertWaitsWithout(pool,
+      { table: 'checkout_orders', column: 'id', id: low.orderId }, () => refund.record(low.orderId),
+      [{ table: 'checkout_orders', column: 'id', id: high.orderId },
+        { table: 'refund_cases', column: 'id', id: refund.caseId }]);
+    assert.equal(event.processingStatus, 'REVIEW_REQUIRED');
+  } finally {
+    // 큰 번호 주문의 환불 기록이 작은 번호 주문을 참조하므로 큰 쪽부터 지운다
+    seeds.sort((a, b) => a.orderId < b.orderId ? 1 : -1);
+    for (const ids of seeds) await cleanup(pool, ids);
+    await pool.end();
+  }
+});
+
+// 클레임 승인은 주문을 쥔 채 고객 계정을 참조하는 환불 건을 만든다. 주문을 기다리는 결제가 그 참조를 막으면 교착이 된다
+test('payment requests waiting for an order do not block references to the customer', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids;
+  try {
+    ids = await seedPaidOrder(pool);
+    const order = { table: 'checkout_orders', column: 'id', id: ids.orderId };
+    const customer = [{ table: 'accounts', column: 'id', id: ids.customerId, mode: 'KEY SHARE' }];
+    const eventId = (await pool.query('SELECT id FROM payment_events WHERE payment_attempt_id=$1',
+      [ids.paymentAttemptId])).rows[0].id;
+    const repeated = await assertWaitsWithout(pool, order,
+      () => processVerifiedPaymentEvent(pool, eventId), customer);
+    assert.equal(repeated.processingStatus, 'APPLIED');
+    // 거절을 값으로 받아야 기다리지 않고 바로 거절된 경우를 통과로 보지 않는다
+    const refused = await assertWaitsWithout(pool, order,
+      () => startPaymentAttempt(pool, ids.customerId, ids.orderId, randomUUID(), 'approve',
+        { APP_ENV: 'development', PAYMENT_MODE: 'mock' }).catch((error) => error), customer);
+    assert.equal(refused.message, 'Payment unavailable');
+  } finally { await cleanup(pool, ids); await pool.end(); }
 });
 
 test('missing stock on a later line leaves every selected restoration unapplied', {
