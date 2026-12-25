@@ -34,9 +34,12 @@ function normalizeDecisionLines(lines: DecisionLine[]) {
       (index > 0 && normalized[index - 1].optionId === optionId))) throw new Error('Invalid refund decision');
   return normalized;
 }
+// NO KEY UPDATE still serializes the same actor but lets audit records reference the account.
+// FOR UPDATE would block work that already holds the order this decision is about to wait for.
 async function requireRole(client: PoolClient, accountId: string, role: Role) {
   const found = await client.query(`SELECT a.id FROM accounts a JOIN account_roles r ON r.account_id=a.id
-    WHERE a.id=$1 AND a.disabled_at IS NULL AND r.role=$2 FOR UPDATE OF a`, [accountId, role]);
+    WHERE a.id=$1 AND a.disabled_at IS NULL AND r.role=$2
+    FOR NO KEY UPDATE OF a`, [accountId, role]);
   if (!found.rowCount) throw new Error('Refund unavailable');
 }
 

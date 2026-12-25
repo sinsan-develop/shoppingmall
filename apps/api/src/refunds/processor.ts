@@ -49,8 +49,10 @@ async function review(client: PoolClient, caseId: string, attemptId: string, eve
 
 export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   if (!uuid.test(eventId)) throw new Error('Invalid refund event');
-  const anchor = (await pool.query<{ caseId: string; shipmentId: string; orderId: string }>(`SELECT
-    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId",c.checkout_order_id AS "orderId"
+  const anchor = (await pool.query<{ caseId: string; shipmentId: string; orderId: string;
+    decisionBy: string | null }>(`SELECT
+    a.refund_case_id AS "caseId",c.shipment_order_id AS "shipmentId",c.checkout_order_id AS "orderId",
+    c.decision_by AS "decisionBy"
     FROM refund_events e JOIN refund_attempts a ON a.id=e.refund_attempt_id
     JOIN refund_cases c ON c.id=a.refund_case_id WHERE e.id=$1`,
   [eventId])).rows[0];
@@ -58,6 +60,9 @@ export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Audit records reference the deciding admin. Admin work locks that account before orders and
+    // products, so take the reference lock first instead of waiting for it while holding them.
+    await client.query('SELECT id FROM accounts WHERE id=$1 FOR KEY SHARE', [anchor.decisionBy]);
     // Same order as refund decisions and claims: order first, then shipment. The reverse can deadlock.
     await client.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [anchor.orderId]);
     const shipment = (await client.query<{ status: string }>(`SELECT status FROM shipment_orders

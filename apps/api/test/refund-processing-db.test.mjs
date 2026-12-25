@@ -23,6 +23,8 @@ async function requireTask7Schema(context, pool) {
 }
 
 async function seedPaidOrder(pool) {
+  // 환불이 남기는 정산 사건은 지울 수 없으므로 지정한 격리 DB에서만 시험한다.
+  await assertOrderMutationQaTarget(pool, process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID);
   const ids = { accounts: [], categories: [] };
   for (const role of ['customer', 'admin', 'seller']) {
     const accountId = (await pool.query('INSERT INTO accounts DEFAULT VALUES RETURNING id')).rows[0].id;
@@ -432,6 +434,90 @@ test('refund processing takes the order lock before the shipment like every deci
   } finally {
     if (decider) { await decider.query('ROLLBACK'); decider.release(); }
     if (processing) await processing.catch(() => {});
+    await cleanup(pool, ids); await pool.end();
+  }
+});
+
+async function waitUntilBlocking(pool, pid) {
+  for (let i = 0; i < 80; i++) {
+    if ((await pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+      WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked`, [pid])).rows[0].blocked) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+// 관리자 작업은 계정 → 주문·상품 순으로 잠근다. 전량 환불은 감사 기록에 같은 관리자가 필요하므로 계정을 먼저 확보해야 한다
+test('full refund processing waits for the deciding admin before holding the order or stock', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids; let admin; let processing;
+  try {
+    ids = await seedPaidOrder(pool);
+    const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+      actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+      lines: [{ optionId: ids.optionId, quantity: 3 }], reasonCode: 'other',
+      reason: '전량 환불 잠금 순서', idempotencyKey: randomUUID() });
+    const decision = await decideRefundCase(pool, { adminAccountId: ids.adminId,
+      caseId: requested.id, idempotencyKey: randomUUID(), decision: 'approve', reason: '보유 확인',
+      preShipmentConfirmed: true, preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
+      lines: [{ optionId: ids.optionId, restockMode: 'on_hand_only' }] },
+    { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+    const event = await recordVerifiedRefundEvent(pool, decision.attemptId,
+      new MockRefundAdapter().verify({ providerRefundId: decision.providerRefundId,
+        orderId: ids.orderId, paymentId: ids.paymentId, amountWon: decision.totalRefundWon,
+        outcome: 'SUCCEEDED' }));
+    admin = await pool.connect();
+    await admin.query('BEGIN');
+    const pid = (await admin.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await admin.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [ids.adminId]);
+    processing = processVerifiedRefundEvent(pool, event.id);
+    processing.catch(() => {});
+    assert.equal(await waitUntilBlocking(pool, pid), true, 'refund processing must wait for the admin');
+    // 기다리는 동안 주문이나 상품을 쥐고 있으면 여기서 55P03으로 실패한다
+    await admin.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE NOWAIT', [ids.orderId]);
+    await admin.query('SELECT id FROM products WHERE id=$1 FOR UPDATE NOWAIT', [ids.productId]);
+    await admin.query('COMMIT');
+    assert.equal((await processing).processingStatus, 'APPLIED');
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM audit_events
+      WHERE action='fulfillment.refund_cancelled' AND target_id=$1 AND actor_account_id=$2`,
+    [ids.shipmentId, ids.adminId])).rows[0].n, 1);
+  } finally {
+    if (admin) { await admin.query('ROLLBACK'); admin.release(); }
+    if (processing) await processing.catch(() => {});
+    await cleanup(pool, ids); await pool.end();
+  }
+});
+
+// 클레임 승인처럼 주문을 먼저 잠그고 같은 관리자의 감사 기록을 남기는 작업을 막지 않아야 한다
+test('a waiting refund decision does not block audit records of the same admin', {
+  skip: !process.env.DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 6 });
+  let ids; let holder; let deciding;
+  try {
+    ids = await seedPaidOrder(pool);
+    const requested = await createRefundCase(pool, { actorAccountId: ids.customerId,
+      actorRole: 'customer', checkoutOrderId: ids.orderId, shipmentOrderId: ids.shipmentId,
+      lines: [{ optionId: ids.optionId, quantity: 1 }], reasonCode: 'other',
+      reason: '결정 대기', idempotencyKey: randomUUID() });
+    holder = await pool.connect();
+    await holder.query('BEGIN');
+    const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await holder.query('SELECT id FROM checkout_orders WHERE id=$1 FOR UPDATE', [ids.orderId]);
+    deciding = decideRefundCase(pool, { adminAccountId: ids.adminId, caseId: requested.id,
+      idempotencyKey: randomUUID(), decision: 'reject', reason: '대기 뒤 반려',
+      preShipmentConfirmed: false, lines: [] }, { APP_ENV: 'development', PAYMENT_MODE: 'mock' });
+    deciding.catch(() => {});
+    assert.equal(await waitUntilBlocking(pool, pid), true, 'the decision must wait for the order');
+    // 감사 기록의 계정 참조가 얻는 잠금과 같다. 막히면 서로 기다리게 된다
+    await holder.query('SELECT id FROM accounts WHERE id=$1 FOR KEY SHARE NOWAIT', [ids.adminId]);
+    await holder.query('COMMIT');
+    assert.equal((await deciding).status, 'REJECTED');
+  } finally {
+    if (holder) { await holder.query('ROLLBACK'); holder.release(); }
+    if (deciding) await deciding.catch(() => {});
     await cleanup(pool, ids); await pool.end();
   }
 });
