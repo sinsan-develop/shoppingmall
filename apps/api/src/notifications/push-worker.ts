@@ -39,15 +39,20 @@ async function record(pool: Pick<Pool, 'connect'>, work: (client: PoolClient) =>
 
 /** Ended sessions lose their stored token; exhausted jobs leave no delivery waiting. */
 async function sweep(client: PoolClient, now: Date) {
-  await client.query(`UPDATE push_devices d SET status='disabled',token_ciphertext=NULL,disabled_at=clock_timestamp(),
-    disabled_reason='SESSION_ENDED' WHERE d.status='active' AND NOT (${livePushDevice})`);
+  // A device in use by a registration is left for the next tick instead of being waited for.
+  await client.query(`UPDATE push_devices SET status='disabled',token_ciphertext=NULL,disabled_at=clock_timestamp(),
+    disabled_reason='SESSION_ENDED' WHERE id IN (SELECT d.id FROM push_devices d
+      WHERE d.status='active' AND NOT (${livePushDevice}) FOR NO KEY UPDATE OF d SKIP LOCKED)`);
   await client.query(`UPDATE push_deliveries p SET status='FAILED',error_code='PUSH_RETRY_EXHAUSTED',finished_at=$1
     FROM notification_jobs j WHERE j.id=p.job_id AND j.status='FAILED' AND p.status='PENDING'`, [now]);
 }
 
-const disableDevice = (client: PoolClient, deviceId: string) => client.query(`UPDATE push_devices SET status='disabled',
-  token_ciphertext=NULL,disabled_at=clock_timestamp(),disabled_reason='DEVICE_NOT_REGISTERED'
-  WHERE id=$1 AND status='active'`, [deviceId]);
+/** Devices are locked in ID order, as a registration does. */
+async function disableDevices(client: PoolClient, deviceIds: string[]) {
+  for (const id of deviceIds.sort()) await client.query(`UPDATE push_devices SET status='disabled',
+    token_ciphertext=NULL,disabled_at=clock_timestamp(),disabled_reason='DEVICE_NOT_REGISTERED'
+    WHERE id=$1 AND status='active'`, [id]);
+}
 
 /** Everything the customer can change is read again here, right before the request leaves. */
 async function prepare(client: PoolClient, claim: NotificationClaim, sourceValid: typeof isNotificationSourceValid):
@@ -64,7 +69,7 @@ Promise<{ outcome: Outcome } | { targets: Target[] }> {
   if (!consent.rows[0]) return failed('PUSH_CONSENT_OFF');
   await client.query(`INSERT INTO push_deliveries(job_id,device_id)
     SELECT $1,d.id FROM push_devices d WHERE d.account_id=$2 AND ${livePushDevice}
-    ON CONFLICT (job_id,device_id) DO NOTHING`, [claim.jobId, claim.accountId]);
+    ORDER BY d.id ON CONFLICT (job_id,device_id) DO NOTHING`, [claim.jobId, claim.accountId]);
   const targets = (await client.query<Target>(`SELECT p.id AS "deliveryId",d.id AS "deviceId",d.token_ciphertext AS sealed
     FROM push_deliveries p JOIN push_devices d ON d.id=p.device_id
     WHERE p.job_id=$1 AND p.status='PENDING' AND ${livePushDevice} ORDER BY p.id LIMIT 100`, [claim.jobId])).rows;
@@ -106,6 +111,7 @@ async function sendNext(pool: Pick<Pool, 'connect'>, config: PushConfig, now: Da
     if (result.kind !== 'answered') {
       outcome = { kind: result.kind === 'transient' ? 'transient_failure' : 'permanent_failure', errorCode: result.errorCode };
     } else {
+      const unregistered: string[] = [];
       for (const [index, ticket] of result.tickets.entries()) {
         const { deliveryId, deviceId } = readable[index];
         if (ticket.kind === 'ticket') await client.query(`UPDATE push_deliveries SET status='TICKETED',ticket_id=$2,
@@ -113,8 +119,9 @@ async function sendNext(pool: Pick<Pool, 'connect'>, config: PushConfig, now: Da
         [deliveryId, ticket.id, now, new Date(now.getTime() + receiptDelayMs)]);
         else if (ticket.kind === 'failed') await client.query(`UPDATE push_deliveries SET status='FAILED',error_code=$2,
           finished_at=$3 WHERE id=$1 AND status='PENDING'`, [deliveryId, ticket.errorCode, now]);
-        if (ticket.kind === 'failed' && ticket.errorCode === 'DEVICE_NOT_REGISTERED') await disableDevice(client, deviceId);
+        if (ticket.kind === 'failed' && ticket.errorCode === 'DEVICE_NOT_REGISTERED') unregistered.push(deviceId);
       }
+      await disableDevices(client, unregistered);
       const retry = result.tickets.find((ticket) => ticket.kind === 'retry');
       const rejected = result.tickets.find((ticket) => ticket.kind === 'failed');
       const reached = (await client.query('SELECT 1 FROM push_deliveries WHERE job_id=$1 AND ticket_id IS NOT NULL LIMIT 1',
@@ -142,14 +149,16 @@ async function checkReceipts(pool: Pick<Pool, 'connect'>, config: PushConfig, no
   await transaction(pool, async (client) => {
     const close = (id: string, status: string, code: string | null) => client.query(`UPDATE push_deliveries SET status=$2,
       error_code=$3,next_receipt_at=NULL,finished_at=$4 WHERE id=$1 AND status='TICKETED'`, [id, status, code, now]);
+    const unregistered: string[] = [];
     for (const item of due) {
       const code = receipts?.get(item.ticketId);
       if (code === null) await close(item.id, 'RECEIPT_OK', null);
       else if (code) {
         await close(item.id, 'FAILED', code);
-        if (code === 'DEVICE_NOT_REGISTERED') await disableDevice(client, item.deviceId);
+        if (code === 'DEVICE_NOT_REGISTERED') unregistered.push(item.deviceId);
       } else if (now.getTime() - item.ticketedAt.getTime() >= receiptLimitMs) await close(item.id, 'UNKNOWN', 'RECEIPT_EXPIRED');
     }
+    await disableDevices(client, unregistered);
   });
   return true;
 }

@@ -35,13 +35,13 @@ export class ProductReviews {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      // Serialize publication with reservation start/release and draft changes, which all lock the product first.
+      await client.query('SELECT id FROM products WHERE id=$1 FOR UPDATE', [pending.rows[0].product_id]);
       const locked = await client.query<{ status: string; product_id: string; seller_id: string }>(
         `SELECT r.status,r.product_id,p.seller_id FROM product_revisions r
          JOIN products p ON p.id=r.product_id WHERE r.id=$1 FOR UPDATE OF r`, [revisionId],
       );
       if (locked.rows[0]?.status !== 'pending') throw new Error('Pending proposal required');
-      // Serialize publication with reservation start/release, which lock product before options.
-      await client.query('SELECT id FROM products WHERE id=$1 FOR UPDATE', [locked.rows[0].product_id]);
       const currentImages = await client.query<{
         id: string; object_key: string; purpose: string; mime_type: string; size_bytes: number;
       }>(

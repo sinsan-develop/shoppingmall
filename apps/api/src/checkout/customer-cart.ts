@@ -55,7 +55,7 @@ export class CustomerCart {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
       if (account.rowCount !== 1) throw new Error('Missing account');
       const active = await client.query(
         `SELECT 1 FROM checkout_reservations WHERE account_id=$1 AND status='ACTIVE'
@@ -90,7 +90,7 @@ export class CustomerCart {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
       if (account.rowCount !== 1) throw new Error('Missing account');
       const active = await client.query(
         `SELECT 1 FROM checkout_reservations WHERE account_id=$1 AND status='ACTIVE'

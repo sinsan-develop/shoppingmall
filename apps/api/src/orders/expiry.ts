@@ -15,7 +15,7 @@ export async function expirePendingOrders(pool: Pool, limit: number): Promise<nu
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE',
+      const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE',
         [row.accountId]);
       if (!account.rowCount) throw new Error('Order account unavailable');
       const changed = await expirePendingOrderInTransaction(pool, client,

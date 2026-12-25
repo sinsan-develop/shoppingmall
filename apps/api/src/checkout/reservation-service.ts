@@ -44,7 +44,8 @@ export class CheckoutReservations {
   }
 
   private async lockAccount(client: PoolClient, accountId: string): Promise<void> {
-    const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    // Serializes this account's checkout work. Its key never changes, so rows that only refer to the account may be added meanwhile.
+    const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
     if (account.rowCount !== 1) throw new Error('Missing account');
   }
 
