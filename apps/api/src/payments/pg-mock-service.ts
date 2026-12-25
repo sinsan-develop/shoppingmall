@@ -22,7 +22,8 @@ async function prepareAttempt(pool: Pool, accountId: string, orderId: string, re
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    // NO KEY UPDATE: claim approval holds the order and then references this customer.
+    await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
     const order = (await client.query<{ payableWon: number; open: boolean; registered: boolean }>(`SELECT payable_won AS "payableWon",
       status='PENDING_PAYMENT' AND expires_at>clock_timestamp() AS open,
       NOT EXISTS (SELECT 1 FROM shipment_order_lines l JOIN shipment_orders s ON s.id=l.shipment_order_id

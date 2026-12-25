@@ -27,7 +27,8 @@ export async function startPaymentAttemptWithDisposition(pool: Pool, accountId: 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const actor = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    // NO KEY UPDATE: claim approval holds the order and then references this customer.
+    const actor = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
     if (!actor.rowCount) throw new Error('Payment unavailable');
     const found = await client.query<{ id: string; payableWon: number; status: string; current: boolean }>(
       `SELECT id,payable_won AS "payableWon",status,

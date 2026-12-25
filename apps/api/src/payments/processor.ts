@@ -66,7 +66,9 @@ export async function processVerifiedPaymentEvent(pool: Pool, eventId: string): 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const actor = await client.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [context.accountId]);
+    // NO KEY UPDATE: claim approval holds the order and then references this customer.
+    const actor = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE',
+      [context.accountId]);
     if (!actor.rowCount) throw new Error('Payment account unavailable');
     const order = (await client.query<OrderRow>(`SELECT id,status,
       reservation_id AS "reservationId",payable_won AS "payableWon",

@@ -184,12 +184,16 @@ export async function processVerifiedRefundEvent(pool: Pool, eventId: string) {
       `SELECT option_id AS "optionId",quantity,restock_mode AS "restockMode"
        FROM refund_case_lines WHERE refund_case_id=$1 ORDER BY option_id FOR UPDATE`, [target.id]);
     const restockLines = lines.rows.filter(({ restockMode }) => restockMode === 'on_hand_only');
+    // Settlement records reference every refunded product and option, restocked or not, so lock
+    // them all in the shared order: products, options, then inventory, each by ascending ID.
     // Sale-stop approval takes these same product locks. Validate every target before
     // restoring any stock so an unavailable line cannot leave a partly applied refund.
+    const optionIds = lines.rows.map(({ optionId }) => optionId);
     await client.query(`SELECT p.id FROM products p WHERE p.id IN (
       SELECT r.product_id FROM product_options o JOIN product_revisions r ON r.id=o.revision_id
-      WHERE o.id=ANY($1::uuid[])) ORDER BY p.id FOR UPDATE`,
-    [restockLines.map(({ optionId }) => optionId)]);
+      WHERE o.id=ANY($1::uuid[])) ORDER BY p.id FOR UPDATE`, [optionIds]);
+    await client.query('SELECT id FROM product_options WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [optionIds]);
     for (const line of restockLines) {
       const stock = await client.query(`SELECT i.option_id FROM inventory_levels i
         JOIN product_options o ON o.id=i.option_id JOIN product_revisions r ON r.id=o.revision_id
