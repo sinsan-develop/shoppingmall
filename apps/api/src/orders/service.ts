@@ -61,8 +61,11 @@ export async function submitPendingOrderWithDisposition(pool: Pool, accountId: s
       typeof input.selections !== 'object' || Array.isArray(input.selections))
     throw new Error('Invalid order request');
   const requestFingerprint = fingerprint(input);
+  const promotions = new PromotionUsageService(pool);
   const client = await pool.connect();
+  let broken = false;
   try {
+    await promotions.lockCampaigns(client, accountId, input.selections);
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     const account = await client.query('SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [accountId]);
     if (!account.rowCount) throw new Error('Order unavailable');
@@ -107,7 +110,7 @@ export async function submitPendingOrderWithDisposition(pool: Pool, accountId: s
     const fulfillmentAssignments = await snapshotFulfillmentAssignments(
       client, [...fulfillmentSources.values()],
     );
-    const { uses, quote, goodsRule } = await new PromotionUsageService(pool).holdForOrderInTransaction(
+    const { uses, quote, goodsRule } = await promotions.holdForOrderInTransaction(
       client, accountId, input.reservationId, input.selections,
       input.idempotencyKey, hold.expiresAt);
     const policies = new ShippingPolicies(pool, client);
@@ -192,7 +195,11 @@ export async function submitPendingOrderWithDisposition(pool: Pool, accountId: s
         (SELECT 1 FROM checkout_orders o WHERE o.reservation_id=h.id)`,
       [input.reservationId])).rowCount)) throw new Error('Order conflict');
     throw error;
-  } finally { client.release(); }
+  } finally {
+    // A connection that cannot give its coupon locks back is closed, which releases them.
+    await promotions.unlockCampaigns(client).catch(() => { broken = true; });
+    client.release(broken);
+  }
 }
 
 export async function submitPendingOrder(pool: Pool, accountId: string,
