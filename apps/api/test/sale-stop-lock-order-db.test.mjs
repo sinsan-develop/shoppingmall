@@ -45,7 +45,9 @@ test('a retried coupon-code order is not reported as refused while the first req
     const results = await overlap(pool, 'SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE',
       (pausing) => submitPendingOrder(pausing, buyerId, input),
       () => submitPendingOrder(pool, buyerId, input));
-    assert.deepEqual(outcomes(results), ['ok', '40001']);
+    // 같은 쿠폰 주문은 차례로 처리되므로 재시도는 앞서 만든 주문을 그대로 받는다
+    assert.deepEqual(outcomes(results), ['ok', 'ok']);
+    assert.equal(results[1].value.id, results[0].value.id);
     assert.equal((await submitPendingOrder(pool, buyerId, input)).id, results[0].value.id);
   } finally {
     // 할인 사용 기록은 주문과 함께 지워야 하므로 캠페인은 고객 자료를 정리한 뒤 지운다

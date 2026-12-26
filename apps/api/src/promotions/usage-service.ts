@@ -92,6 +92,27 @@ export class PromotionUsageService {
       source: row.grantId ? 'direct' : 'code', rule: validatePromotionRule(version.rows[0]), shipmentKey };
   }
 
+  /**
+   * Orders read one REPEATABLE READ snapshot, so uses committed while waiting inside that transaction
+   * would not be counted. The caller therefore runs this before BEGIN, on the same connection, and
+   * calls unlockCampaigns after COMMIT or ROLLBACK.
+   */
+  async lockCampaigns(client: PoolClient, accountId: string, selections: PromotionSelection): Promise<void> {
+    const selectors = parseSelections(selections).map((item) => item.selector);
+    if (!selectors.length) return;
+    const campaigns = await client.query<{ id: string }>(`SELECT DISTINCT v.campaign_id AS id
+      FROM promotion_versions v WHERE v.id IN (SELECT version_id FROM promotion_codes WHERE code=ANY($1::text[]))
+        OR v.id IN (SELECT version_id FROM promotion_grants WHERE id=ANY($2::uuid[]) AND account_id=$3)
+      ORDER BY id`, [selectors.flatMap((item) => item.code ? [item.code.trim().toUpperCase()] : []),
+      selectors.flatMap((item) => item.grantId ? [item.grantId] : []), accountId]);
+    for (const { id } of campaigns.rows)
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [`promotion-campaign:${id}`]);
+  }
+
+  async unlockCampaigns(client: PoolClient): Promise<void> {
+    await client.query('SELECT pg_advisory_unlock_all()');
+  }
+
   async holdInTransaction(client: PoolClient, accountId: string, reservationId: string,
     selections: PromotionSelection, idempotencyKey: string, expiresAt: Date): Promise<PromotionUseView[]> {
     if (![accountId, reservationId, idempotencyKey].every((id) => uuid.test(id)) ||
