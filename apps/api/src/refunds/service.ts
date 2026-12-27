@@ -141,7 +141,10 @@ export async function listCustomerRefundCases(pool: Pool, accountId: string, che
       WHERE o.id=$1 AND o.account_id=$2`, [checkoutOrderId, accountId]);
     if (!owned.rowCount) return null;
     const summaries = await listRefundCaseSummaries(client, { accountId, checkoutOrderId });
-    return Promise.all(summaries.map((summary) => readCustomerRefundCase(client, summary.id)));
+    // 한 연결을 쓰므로 차례로 읽는다. 하나가 실패해도 남은 조회 없이 연결을 돌려준다.
+    const views = [];
+    for (const summary of summaries) views.push(await readCustomerRefundCase(client, summary.id));
+    return views;
   } finally { client.release(); }
 }
 
@@ -154,7 +157,7 @@ export async function getCustomerRefundCase(pool: Pool, accountId: string,
       ON o.id=c.checkout_order_id JOIN account_roles r ON r.account_id=o.account_id AND r.role='customer'
       WHERE c.id=$1 AND c.checkout_order_id=$2 AND o.account_id=$3`,
     [caseId, checkoutOrderId, accountId]);
-    return owned.rowCount ? readCustomerRefundCase(client, caseId) : null;
+    return owned.rowCount ? await readCustomerRefundCase(client, caseId) : null;
   } finally { client.release(); }
 }
 
@@ -173,7 +176,7 @@ export async function listAdminRefundCases(pool: Pool, adminAccountId: string, f
   const client = await pool.connect();
   try {
     await requireRole(client, adminAccountId, 'admin');
-    return listRefundCaseSummaries(client, { status: filters.status,
+    return await listRefundCaseSummaries(client, { status: filters.status,
       shipmentOrderId: filters.shipmentOrderId, from, to });
   } finally { client.release(); }
 }
@@ -184,7 +187,7 @@ export async function getAdminRefundCase(pool: Pool, adminAccountId: string, cas
   try {
     const allowed = await client.query(`SELECT 1 FROM account_roles r JOIN accounts a ON a.id=r.account_id
       WHERE r.account_id=$1 AND r.role='admin' AND a.disabled_at IS NULL`, [adminAccountId]);
-    return allowed.rowCount ? readAdminRefundCase(client, caseId) : null;
+    return allowed.rowCount ? await readAdminRefundCase(client, caseId) : null;
   } finally { client.release(); }
 }
 
