@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { ImageQuarantine } from '../catalog/image-quarantine.js';
+import { rollback } from '../db/rollback.js';
 import { parseQuestionPageQuery } from './questions.js';
 
 type Db = Pool | PoolClient;
@@ -207,7 +208,7 @@ export async function addReviewImage(db: Db, input: {
           rating: review.rating, body: review.body, version, status: 'PENDING' })]);
       return { id: image.id, mimeType: saved.mimeType,
         sizeBytes: saved.sizeBytes, version };
-    });
+    }, () => { objectKey = undefined; });
   } catch (error) {
     if (objectKey) {
       try { await input.store.remove(objectKey); }
@@ -250,16 +251,19 @@ export async function getCustomerReview(db: Db, customerAccountId: string, revie
   })) };
 }
 
-async function inReviewTransaction<T>(db: Db, operation: (client: PoolClient) => Promise<T>): Promise<T> {
+async function inReviewTransaction<T>(db: Db, operation: (client: PoolClient) => Promise<T>,
+  onUnknownOutcome?: () => void): Promise<T> {
   if (!(db instanceof Pool)) return operation(db as PoolClient);
   const client = await db.connect();
+  let commitSent = false;
   try {
     await client.query('BEGIN');
     const result = await operation(client);
+    commitSent = true;
     await client.query('COMMIT');
     return result;
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (!await rollback(client, commitSent)) onUnknownOutcome?.();
     throw error;
   } finally { client.release(); }
 }
