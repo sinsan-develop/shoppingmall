@@ -303,18 +303,69 @@ export class ProductDrafts {
     }
     const result = await this.pool.query<{
       productId: string; revisionId: string; title: string; status: string; categoryId: string;
-      isPublished: boolean;
+      isPublished: boolean; rejectedRevisionId: string | null; rejectedTitle: string;
+      rejectedReason: string | null; rejectedAt: Date | null;
     }>(
-      `SELECT * FROM (
+      `SELECT current_revisions.*,l.id AS "rejectedRevisionId",l.title AS "rejectedTitle",
+              l.review_reason AS "rejectedReason",l.reviewed_at AS "rejectedAt"
+       FROM (
          SELECT DISTINCT ON (p.id) p.id AS "productId",r.id AS "revisionId",r.title,r.status,
                 p.category_id AS "categoryId",
                 EXISTS(SELECT 1 FROM product_publications pub WHERE pub.product_id=p.id) AS "isPublished"
          FROM products p JOIN product_revisions r ON r.product_id=p.id
-         WHERE p.seller_id=$1 AND r.status <> 'rejected'
-         ORDER BY p.id,r.version DESC
-       ) current_revisions ORDER BY title,"productId"`, [actor.sellerId],
+         WHERE p.seller_id=$1
+         ORDER BY p.id,(r.status='rejected'),r.version DESC
+       ) current_revisions
+       LEFT JOIN product_revisions l ON l.product_id=current_revisions."productId"
+         AND l.version=(SELECT max(version) FROM product_revisions WHERE product_id=current_revisions."productId")
+         AND (l.status='rejected' OR (l.status='draft' AND l.reviewed_at IS NOT NULL))
+       ORDER BY current_revisions.title,"productId"`, [actor.sellerId],
     );
-    return result.rows;
+    return result.rows.map(({ rejectedRevisionId, rejectedTitle, rejectedReason, rejectedAt, ...product }) => ({
+      ...product,
+      rejection: rejectedRevisionId === null ? null : { revisionId: rejectedRevisionId, title: rejectedTitle,
+        reason: rejectedReason, reviewedAt: rejectedAt },
+    }));
+  }
+
+  /** Returns the latest rejected revision to draft. The audit entry keeps the reason a later review replaces. */
+  async reopen(actor: AccessContext, productId: string, revisionId: string) {
+    if (!actor.sellerId || !canAccess(actor, 'request-proposal', { sellerId: actor.sellerId })) {
+      throw new Error('Forbidden');
+    }
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuid.test(productId) || !uuid.test(revisionId)) throw new Error('Invalid proposal target');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const target = await client.query<{
+        seller_id: string; status: string; version: number; review_reason: string | null; reviewed_at: Date | null;
+      }>(
+        `SELECT p.seller_id,r.status,r.version,r.review_reason,r.reviewed_at
+         FROM products p JOIN product_revisions r ON r.product_id=p.id
+         WHERE p.id=$1 AND r.id=$2 FOR UPDATE OF p,r`, [productId, revisionId],
+      );
+      const revision = target.rows[0];
+      if (revision?.seller_id !== actor.sellerId) throw new Error('Forbidden');
+      if (revision.status !== 'rejected') throw new Error('Rejected revision required');
+      // Read after the product lock: a revision created while this request waited must be visible here.
+      const newer = await client.query(
+        'SELECT 1 FROM product_revisions WHERE product_id=$1 AND version>$2 LIMIT 1', [productId, revision.version],
+      );
+      if (newer.rowCount) throw new Error('Latest revision required');
+      await client.query("UPDATE product_revisions SET status='draft' WHERE id=$1", [revisionId]);
+      await client.query(
+        `INSERT INTO audit_events(actor_account_id,active_role,seller_id,action,target_type,target_id,details)
+         VALUES ($1,'seller',$2,'product.proposal_reopen','product_revision',$3,$4)`,
+        [actor.accountId, actor.sellerId, revisionId,
+          { reviewReason: revision.review_reason, reviewedAt: revision.reviewed_at }],
+      );
+      await client.query('COMMIT');
+      return { productId, revisionId, status: 'draft' as const };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
   }
 
   async addImage(actor: AccessContext, productId: string, revisionId: string,

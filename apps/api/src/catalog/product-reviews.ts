@@ -4,14 +4,30 @@ import type { ImageQuarantine } from './image-quarantine.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The request time the operator was shown; `undefined` when the caller does not send one. */
+function shownTime(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (Number.isNaN(time)) throw new Error('Invalid proposal time');
+  return time;
+}
+
+/** A reopened revision keeps its id, so a decision must name the submission it was made on. */
+function requireShownProposal(row: { proposed_at: Date; reviewed_at: Date | null }, shown: number | undefined) {
+  if (shown === undefined ? row.reviewed_at !== null : row.proposed_at.getTime() !== shown) {
+    throw new Error('Proposal changed');
+  }
+}
+
 /** Operator review queue. Rejection never changes the currently published revision. */
 export class ProductReviews {
   constructor(private readonly pool: Pool) {}
 
   async approve(actor: AccessContext, revisionId: string, store: ImageQuarantine,
-    scan: (bytes: Buffer) => Promise<void>) {
+    scan: (bytes: Buffer) => Promise<void>, proposedAt?: unknown) {
     if (!canAccess(actor, 'approve-proposal', {})) throw new Error('Forbidden');
     if (!uuid.test(revisionId)) throw new Error('Invalid proposal target');
+    const shown = shownTime(proposedAt);
     const pending = await this.pool.query<{ product_id: string; seller_id: string }>(
       `SELECT r.product_id,p.seller_id FROM product_revisions r JOIN products p ON p.id=r.product_id
        WHERE r.id=$1 AND r.status='pending'`, [revisionId],
@@ -26,22 +42,34 @@ export class ProductReviews {
     if (images.rows.filter((image) => image.purpose === 'thumbnail').length !== 1) {
       throw new Error('One thumbnail required');
     }
-    for (const image of images.rows) {
-      if (image.mime_type !== 'image/webp') throw new Error('Invalid image');
-      const bytes = await store.read(image.object_key);
-      if (bytes.length !== image.size_bytes) throw new Error('Invalid image');
-      await scan(bytes);
+    try {
+      for (const image of images.rows) {
+        if (image.mime_type !== 'image/webp') throw new Error('Invalid image');
+        const bytes = await store.read(image.object_key);
+        if (bytes.length !== image.size_bytes) throw new Error('Invalid image');
+        await scan(bytes);
+      }
+    } catch (error) {
+      // A rejection and reopening during the scan can remove the file; report that instead of a missing image.
+      const current = await this.pool.query<{ status: string; proposed_at: Date; reviewed_at: Date | null }>(
+        'SELECT status,proposed_at,reviewed_at FROM product_revisions WHERE id=$1', [revisionId],
+      );
+      if (current.rows[0]?.status !== 'pending') throw new Error('Pending proposal required');
+      requireShownProposal(current.rows[0], shown);
+      throw error;
     }
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       // Serialize publication with reservation start/release and draft changes, which all lock the product first.
       await client.query('SELECT id FROM products WHERE id=$1 FOR UPDATE', [pending.rows[0].product_id]);
-      const locked = await client.query<{ status: string; product_id: string; seller_id: string }>(
-        `SELECT r.status,r.product_id,p.seller_id FROM product_revisions r
+      const locked = await client.query<{ status: string; product_id: string; seller_id: string;
+        proposed_at: Date; reviewed_at: Date | null }>(
+        `SELECT r.status,r.product_id,p.seller_id,r.proposed_at,r.reviewed_at FROM product_revisions r
          JOIN products p ON p.id=r.product_id WHERE r.id=$1 FOR UPDATE OF r`, [revisionId],
       );
       if (locked.rows[0]?.status !== 'pending') throw new Error('Pending proposal required');
+      requireShownProposal(locked.rows[0], shown);
       const currentImages = await client.query<{
         id: string; object_key: string; purpose: string; mime_type: string; size_bytes: number;
       }>(
@@ -172,20 +200,23 @@ export class ProductReviews {
     return result.rows;
   }
 
-  async reject(actor: AccessContext, revisionId: string, reason: string) {
+  async reject(actor: AccessContext, revisionId: string, reason: string, proposedAt?: unknown) {
     if (!canAccess(actor, 'approve-proposal', {})) throw new Error('Forbidden');
     if (!uuid.test(revisionId)) throw new Error('Invalid proposal target');
     if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
       throw new Error('Review reason required');
     }
+    const shown = shownTime(proposedAt);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const pending = await client.query<{ status: string; seller_id: string; product_id: string }>(
-        `SELECT r.status,p.seller_id,p.id AS product_id FROM product_revisions r
+      const pending = await client.query<{ status: string; seller_id: string; product_id: string;
+        proposed_at: Date; reviewed_at: Date | null }>(
+        `SELECT r.status,p.seller_id,p.id AS product_id,r.proposed_at,r.reviewed_at FROM product_revisions r
          JOIN products p ON p.id=r.product_id WHERE r.id=$1 FOR UPDATE OF r`, [revisionId],
       );
       if (pending.rows[0]?.status !== 'pending') throw new Error('Pending proposal required');
+      requireShownProposal(pending.rows[0], shown);
       await client.query(
         `UPDATE product_revisions SET status='rejected',reviewed_by_account_id=$1,
           reviewed_at=now(),review_reason=$2 WHERE id=$3`,
