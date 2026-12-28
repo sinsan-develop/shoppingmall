@@ -192,3 +192,40 @@ test('an approval wins over a seller deleting the same submitted revision', { sk
       () => new ProductDrafts(pool).deleteDraft(seller, id, revisionId));
     assert.deepEqual(outcomes(results), ['ok', 'Draft required']);
   }));
+
+for (const ordered of [false, true]) test(`a customer whose ${ordered ? 'unpaid order' : 'reservation'
+} ran out can check out a new cart while another customer checks out both products`, { skip },
+() => withCatalog(async ({ pool, buyerId, seller, optionId }) => {
+  // DB가 정한 번호 순서에서 뒤인 상품을 먼저 예약하고, 새 장바구니에는 앞인 상품을 담는다
+  const otherId = (await pool.query(`SELECT o.id FROM product_options o
+    JOIN product_revisions r ON r.id=o.revision_id
+    WHERE r.title=(SELECT replace(r2.title,'고추','양파') FROM product_options o2
+      JOIN product_revisions r2 ON r2.id=o2.revision_id WHERE o2.id=$1)`, [optionId])).rows[0].id;
+  const [low, high] = (await pool.query(`SELECT o.id FROM product_options o
+    JOIN product_revisions r ON r.id=o.revision_id WHERE o.id=ANY($1::uuid[]) ORDER BY r.product_id`,
+  [[optionId, otherId]])).rows.map((row) => row.id);
+  const fillCart = async (accountId, optionIds) => {
+    await pool.query('DELETE FROM customer_cart_items WHERE account_id=$1', [accountId]);
+    for (const id of optionIds) await pool.query(
+      'INSERT INTO customer_cart_items(account_id,option_id,quantity) VALUES ($1,$2,1)', [accountId, id]);
+  };
+  await fillCart(buyerId, [high]);
+  const old = await new CheckoutReservations(pool).start(buyerId, randomUUID(), true);
+  if (ordered) await submitPendingOrder(pool, buyerId, await orderInput(pool, buyerId, old.id,
+    { expectedPayableWon: old.quote.totalWon }));
+  for (const [table, column] of [['checkout_orders', 'reservation_id'], ['checkout_reservations', 'id']])
+    await pool.query(`UPDATE ${table} SET created_at=clock_timestamp()-interval '16 minutes',
+      expires_at=clock_timestamp()-interval '1 second' WHERE ${column}=$1`, [old.id]);
+  await fillCart(buyerId, [low]);
+  await fillCart(seller.accountId, [low, high]);
+  const results = await overlap(pool, productForUpdate,
+    (pausing) => new CheckoutReservations(pausing).start(buyerId, randomUUID()),
+    () => new CheckoutReservations(pool).start(seller.accountId, randomUUID()));
+  assert.deepEqual(outcomes(results), ['ok', 'ok']);
+  assert.deepEqual(results[0].value.lines, [{ optionId: low, quantity: 1 }]);
+  assert.equal(results[1].value.lines.length, 2);
+  assert.equal((await pool.query('SELECT status FROM checkout_reservations WHERE id=$1', [old.id])).rows[0].status,
+    'EXPIRED');
+  assert.deepEqual((await pool.query('SELECT status FROM checkout_orders WHERE reservation_id=$1', [old.id])).rows,
+    ordered ? [{ status: 'EXPIRED' }] : []);
+}));

@@ -78,10 +78,10 @@ export class CheckoutReservations {
   }
 
   /** Sale stops, payments and order submission lock products before the reservation row. */
-  private async lockReservedOptions(client: PoolClient, reservationId: string): Promise<void> {
+  private async lockReservedOptions(client: PoolClient, reservationId: string, alsoOptionIds: string[] = []): Promise<void> {
     const lines = await client.query<{ option_id: string }>(
       'SELECT option_id FROM checkout_reservation_lines WHERE reservation_id=$1', [reservationId]);
-    await this.lockOptions(client, lines.rows.map((line) => line.option_id));
+    await this.lockOptions(client, [...new Set([...lines.rows.map((line) => line.option_id), ...alsoOptionIds])]);
   }
 
   private async terminate(client: PoolClient, row: ReservationRow,
@@ -121,17 +121,22 @@ export class CheckoutReservations {
     return updated.rows[0];
   }
 
-  private async expireIfDue(client: PoolClient, row: ReservationRow): Promise<ReservationRow> {
+  /** A caller that locks more options afterwards passes them here, so that both sets are locked once in ID order. */
+  private async expireIfDue(client: PoolClient, row: ReservationRow, nextOptionIds: string[] = []): Promise<ReservationRow> {
     if (row.status !== 'ACTIVE') return row;
     const due = await client.query<{ due: boolean }>(
       'SELECT $1::timestamptz<=clock_timestamp() AS due', [row.expires_at],
     );
     if (!due.rows[0].due) return row;
+    const expire = async () => {
+      if (nextOptionIds.length) await this.lockReservedOptions(client, row.id, nextOptionIds);
+      return this.terminate(client, row, 'EXPIRED');
+    };
     const linked = await client.query(`SELECT id FROM checkout_orders
       WHERE reservation_id=$1 AND status='PENDING_PAYMENT'`, [row.id]);
-    if (!linked.rowCount) return this.terminate(client, row, 'EXPIRED');
+    if (!linked.rowCount) return expire();
     await expirePendingOrderInTransaction(this.pool, client, row.account_id, row.id,
-      async () => { await this.terminate(client, row, 'EXPIRED'); });
+      async () => { await expire(); });
     const updated = await client.query<ReservationRow>('SELECT * FROM checkout_reservations WHERE id=$1',
       [row.id]);
     return updated.rows[0];
@@ -160,21 +165,21 @@ export class CheckoutReservations {
         [accountId, key],
       );
       if (prior.rowCount) return result(await this.expireIfDue(client, prior.rows[0]));
-      const active = await client.query<ReservationRow>(
-        `SELECT * FROM checkout_reservations WHERE account_id=$1 AND status='ACTIVE'`, [accountId],
-      );
-      if (active.rowCount) {
-        const checked = await this.expireIfDue(client, active.rows[0]);
-        if (checked.status === 'ACTIVE') throw new Error('Active reservation exists');
-      }
       const cart = await client.query<{ option_id: string; quantity: number }>(
         `SELECT option_id,quantity FROM customer_cart_items WHERE account_id=$1 ORDER BY option_id`,
         [accountId],
       );
+      const optionIds = cart.rows.map((line) => line.option_id);
+      const active = await client.query<ReservationRow>(
+        `SELECT * FROM checkout_reservations WHERE account_id=$1 AND status='ACTIVE'`, [accountId],
+      );
+      if (active.rowCount) {
+        const checked = await this.expireIfDue(client, active.rows[0], optionIds);
+        if (checked.status === 'ACTIVE') throw new Error('Active reservation exists');
+      }
       if (!cart.rowCount || cart.rows.length > maxOptions || cart.rows.some(
         (line) => !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > maxQuantity,
       )) throw new Error('Invalid cart selection');
-      const optionIds = cart.rows.map((line) => line.option_id);
       await this.lockOptions(client, optionIds);
       const availability = await client.query<{
         option_id: string; sellable_quantity: number; held: string; published: boolean;
