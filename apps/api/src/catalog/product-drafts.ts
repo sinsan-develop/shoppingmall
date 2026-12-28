@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
 import { canAccess, type AccessContext } from '../access.js';
+import { rollback } from '../db/rollback.js';
 import * as schema from '../db/schema.js';
 import type { ImageQuarantine } from './image-quarantine.js';
 
@@ -89,6 +90,7 @@ export class ProductDrafts {
     if (!uuid.test(productId)) throw new Error('Invalid proposal target');
     const client = await this.pool.connect();
     const copiedKeys: string[] = [];
+    let commitSent = false;
     try {
       await client.query('BEGIN');
       const published = await client.query<{
@@ -142,10 +144,11 @@ export class ProductDrafts {
          VALUES ($1,'seller',$2,'product.revision_create','product_revision',$3)`,
         [actor.accountId, actor.sellerId, revisionId],
       );
+      commitSent = true;
       await client.query('COMMIT');
       return { productId, revisionId, status: 'draft' as const };
     } catch (error) {
-      await client.query('ROLLBACK');
+      if (!await rollback(client, commitSent)) throw error;
       const cleanup = await Promise.allSettled(copiedKeys.map((key) => store.remove(key)));
       const failures = cleanup.filter((result) => result.status === 'rejected');
       if (failures.length) throw new AggregateError([error, ...failures.map((result) => result.reason)],
@@ -325,6 +328,7 @@ export class ProductDrafts {
     }
     const client = await this.pool.connect();
     let objectKey: string | undefined;
+    let commitSent = false;
     try {
       await client.query('BEGIN');
       const owned = await client.query<{ seller_id: string; status: string }>(
@@ -350,11 +354,11 @@ export class ProductDrafts {
          VALUES ($1,'seller',$2,'product.image_stage','product_image',$3)`,
         [actor.accountId, actor.sellerId, inserted.rows[0].id],
       );
+      commitSent = true;
       await client.query('COMMIT');
       return { id: inserted.rows[0].id, ...saved };
     } catch (error) {
-      await client.query('ROLLBACK');
-      if (objectKey) {
+      if (await rollback(client, commitSent) && objectKey) {
         try { await store.remove(objectKey); }
         catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Image rollback left a quarantined file'); }
       }
@@ -479,7 +483,8 @@ export class ProductDrafts {
       );
       await client.query('COMMIT');
     } catch (error) {
-      await client.query('ROLLBACK');
+      // 결과를 모르더라도 되돌린다. 저장됐다면 쓰지 않는 파일이 남을 뿐이지만, 아니면 이미지를 잃는다.
+      await rollback(client, false);
       if (staged) {
         try { await staged.restore(); }
         catch (restoreError) { throw new AggregateError([error, restoreError], 'Image recovery required'); }

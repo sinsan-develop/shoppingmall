@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import type { ImageQuarantine } from '../catalog/image-quarantine.js';
+import { rollback } from '../db/rollback.js';
 import { providerRefundId, resolveRefundMode } from '../refunds/adapter.js';
 import { allocateIncrementalRefundWon } from '../refunds/allocation.js';
 import { parseQuestionPageQuery } from './questions.js';
@@ -281,6 +282,7 @@ export async function addClaimEvidence(db: Db, input: { claimId: string;
   const ownsTransaction = db instanceof Pool;
   const client = ownsTransaction ? await db.connect() : db as PoolClient;
   let objectKey: string | undefined;
+  let commitSent = false;
   try {
     if (ownsTransaction) await client.query('BEGIN');
     const claim = (await client.query<{ status: string }>(`SELECT status FROM support_claims
@@ -313,11 +315,12 @@ export async function addClaimEvidence(db: Db, input: { claimId: string;
       (claim_id,action,actor_account_id,actor_role,reason,before_status,after_status)
       VALUES ($1,'EVIDENCE_ADDED',$2,'customer',$3,$4,$4)`,
     [input.claimId,input.customerAccountId,`Evidence ${evidence.id} added`,claim.status]);
+    commitSent = true;
     if (ownsTransaction) await client.query('COMMIT');
     return { id: evidence.id, mimeType: saved.mimeType, sizeBytes: saved.sizeBytes };
   } catch (error) {
-    if (ownsTransaction) await client.query('ROLLBACK');
-    if (objectKey) {
+    const undone = !ownsTransaction || await rollback(client, commitSent);
+    if (undone && objectKey) {
       try { await input.store.remove(objectKey); }
       catch (cleanupError) {
         throw new AggregateError([error,cleanupError], 'Claim evidence rollback left a private file');
