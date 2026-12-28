@@ -12,8 +12,8 @@ type StockRequest = { requestId: string; optionId: string; sellerName: string; t
 type SaleStopRequest = { id: string; productId: string; sellerName: string; title: string;
   reason: string; requestedAt: string };
 type ProposalImage = { id: string; purpose: 'thumbnail' | 'detail'; displayOrder: number };
-type ViewProps = { proposals: Proposal[]; busy: boolean; onReject: (revisionId: string, reason: string) => void;
-  onApprove?: (revisionId: string) => void;
+type ViewProps = { proposals: Proposal[]; busy: boolean; onReject: (revisionId: string, reason: string, proposedAt: string) => void;
+  onApprove?: (revisionId: string, proposedAt: string) => void;
   onLoadImages: (revisionId: string) => Promise<ProposalImage[]> };
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
@@ -49,22 +49,22 @@ function PendingPhotos({ item, busy, onLoadImages, onApprove }: {
       loadedIds.length === images.length ? <>
       <p>심사 사진 {images.length}개를 확인할 수 있습니다</p>
       {item.thumbnailCount === 1 && onApprove ? <button type="button" className="primary-button"
-        disabled={busy} onClick={() => onApprove(item.revisionId)}>상품 승인</button> : null}
+        disabled={busy} onClick={() => onApprove(item.revisionId, item.proposedAt)}>상품 승인</button> : null}
     </> : null}
   </div>;
 }
 
 export function AdminProposalView({ proposals, busy, onReject, onApprove, onLoadImages }: ViewProps) {
-  function reject(event: FormEvent<HTMLFormElement>, revisionId: string) {
+  function reject(event: FormEvent<HTMLFormElement>, item: Proposal) {
     event.preventDefault();
     const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
-    if (reason) onReject(revisionId, reason);
+    if (reason) onReject(item.revisionId, reason, item.proposedAt);
   }
   return <section className="account-card profile-card" aria-labelledby="pending-proposal-title">
     <h2 id="pending-proposal-title">상품 승인 대기</h2>
     <p>사진과 상품 내용을 확인해 주세요. 승인은 서버의 악성코드 검사 통과 후 고객에게 반영되며, 반려에는 사유가 남습니다</p>
     {proposals.length === 0 ? <p>현재 승인 대기 상품이 없습니다</p> : <ul className="catalog-list">
-      {proposals.map((item) => <li key={item.revisionId} id={`proposal-${item.revisionId}`} className="draft-product-item">
+      {proposals.map((item) => <li key={`${item.revisionId}-${item.proposedAt}`} id={`proposal-${item.revisionId}`} className="draft-product-item">
         <strong>{item.title}</strong> · {item.sellerName}<br />
         <small>요청 시각: {new Date(item.proposedAt).toLocaleString('ko-KR')}</small>
         <p>산지: {item.originLabel} · {item.shippingMode === 'seller_direct' ? '판매자 직접 발송' : '어울몰 발송'}</p>
@@ -74,9 +74,10 @@ export function AdminProposalView({ proposals, busy, onReject, onApprove, onLoad
         </li>)}</ul>
         <p>대표 사진 {item.thumbnailCount}개 · 상세 사진 {item.detailImageCount}개</p>
         <PendingPhotos item={item} busy={busy} onLoadImages={onLoadImages} onApprove={onApprove} />
-        <form className="account-form" onSubmit={(event) => reject(event, item.revisionId)}>
+        <form className="account-form" onSubmit={(event) => reject(event, item)}>
           <label htmlFor={`reason-${item.revisionId}`}>반려 사유</label>
           <textarea id={`reason-${item.revisionId}`} name="reason" required maxLength={500} rows={2} />
+          <p>반려 사유는 판매자에게 보입니다</p>
           <button type="submit" className="secondary-button" disabled={busy}>반려</button>
         </form>
       </li>)}
@@ -193,34 +194,46 @@ export default function AdminProposalsPage() {
     return () => controller.abort();
   }, []);
 
-  async function reject(revisionId: string, reason: string) {
+  /** 409 뒤에는 화면이 이미 오래됐으므로 목록을 새로 읽고, 다시 제출된 상품이면 그 까닭을 알린다. */
+  async function refreshAfterConflict(response: Response, fallback: string) {
+    const body = await response.json().catch(() => null) as { status?: string } | null;
+    await load();
+    setMessage(body?.status === 'proposal_changed' ?
+      '판매자가 내용을 고쳐 다시 요청한 상품입니다. 새 내용과 사진을 확인해 주세요' : fallback);
+  }
+
+  async function reject(revisionId: string, reason: string, proposedAt: string) {
     if (!apiOrigin || busy) return;
     setBusy(true);
     setMessage('');
     try {
       const response = await fetch(`${apiOrigin}/catalog/admin/proposals/${revisionId}/reject`, {
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({ reason, proposedAt }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('반려하지 못했습니다. 요청 상태와 사유를 확인해 주세요'); return; }
+      const failure = '반려하지 못했습니다. 요청 상태와 사유를 확인해 주세요';
+      if (response.status === 409) { await refreshAfterConflict(response, failure); return; }
+      if (!response.ok) { setMessage(failure); return; }
       await load();
       setMessage('반려 사유와 운영 이력을 기록했습니다');
     } catch { setMessage('검토 서버에 연결할 수 없습니다'); }
     finally { setBusy(false); }
   }
 
-  async function approveProduct(revisionId: string) {
+  async function approveProduct(revisionId: string, proposedAt: string) {
     if (!apiOrigin || busy) return;
     setBusy(true); setMessage('');
     try {
       const response = await fetch(`${apiOrigin}/catalog/admin/proposals/${revisionId}/approve`, {
-        method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: '{}',
+        method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ proposedAt }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
+      const failure = '상품을 승인하지 못했습니다. 사진·옵션과 요청 상태를 확인해 주세요';
+      if (response.status === 409) { await refreshAfterConflict(response, failure); return; }
       if (!response.ok) {
-        setMessage(response.status === 503 ? '사진 검사 서비스를 사용할 수 없어 공개하지 않았습니다' :
-          '상품을 승인하지 못했습니다. 사진·옵션과 요청 상태를 확인해 주세요');
+        setMessage(response.status === 503 ? '사진 검사 서비스를 사용할 수 없어 공개하지 않았습니다' : failure);
         return;
       }
       await load(); setMessage('검사를 통과한 상품을 승인·공개하고 운영 이력을 기록했습니다');
@@ -295,7 +308,7 @@ export default function AdminProposalsPage() {
     {state === 'unauthorized' ? <p role="alert">운영자 로그인 후 이용할 수 있습니다</p> : null}
     {state === 'unavailable' ? <p role="alert">승인 대기 목록을 불러올 수 없습니다</p> : null}
     {state === 'ready' ? <><AdminProposalView proposals={proposals} busy={busy} onReject={reject}
-      onApprove={(id) => void approveProduct(id)}
+      onApprove={(id, proposedAt) => void approveProduct(id, proposedAt)}
       onLoadImages={loadImages} />
       <AdminStockView requests={stockRequests} busy={busy} onApprove={approveStock} />
       <AdminSaleStopView requests={saleStopRequests} busy={busy}

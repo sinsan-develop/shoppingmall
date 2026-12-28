@@ -4,7 +4,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { PrivateImage } from '../../private-image';
 
 type Category = { id: string; parentId: string | null; name: string };
-type Product = { productId: string; revisionId: string; title: string; status: string; isPublished?: boolean };
+type Product = { productId: string; revisionId: string; title: string; status: string; isPublished?: boolean;
+  rejection?: { revisionId: string; title: string; reason: string | null; reviewedAt: string | null } | null };
 type SaleStopRequest = { id: string; productId: string; status: 'pending' | 'approved' | 'rejected';
   reason: string; requestedAt?: string; decisionReason?: string | null };
 type Stock = { optionId: string; productId: string; title: string; optionName: string;
@@ -23,6 +24,7 @@ type ViewProps = { categories: Category[]; products: Product[]; stock: Stock[]; 
   saleStopRequests?: SaleStopRequest[]; onRequestSaleStop?: (productId: string, reason: string) => void;
   onCreate: (draft: Draft) => void;
   onCreateRevision: (product: Product) => void;
+  onReopen?: (product: Product) => void;
   onLoadDraft: (product: Product) => Promise<Draft>;
   onUpdate: (product: Product, draft: Draft) => void;
   onDelete: (product: Product) => void;
@@ -41,11 +43,11 @@ export function stockSaveFailureMessage(status: number): string {
     '재고 수량을 반영하지 못했습니다. 0 이상의 정수를 확인해 주세요';
 }
 
-function ProductDraftItem({ product, categories, busy, onCreateRevision, onLoadDraft, onUpdate, onDelete, onUpload,
+function ProductDraftItem({ product, categories, busy, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete, onUpload,
   onLoadImages, onOrderImages, onRemoveImage, onSubmitProposal, saleStopRequest, onRequestSaleStop }: {
   product: Product; categories: Category[]; busy: boolean;
   saleStopRequest?: SaleStopRequest; onRequestSaleStop?: ViewProps['onRequestSaleStop'];
-  onCreateRevision: ViewProps['onCreateRevision'];
+  onCreateRevision: ViewProps['onCreateRevision']; onReopen?: ViewProps['onReopen'];
   onLoadDraft: ViewProps['onLoadDraft']; onUpdate: ViewProps['onUpdate']; onDelete: ViewProps['onDelete'];
   onUpload: ViewProps['onUpload']; onLoadImages: ViewProps['onLoadImages'];
   onOrderImages: ViewProps['onOrderImages']; onRemoveImage: ViewProps['onRemoveImage'];
@@ -114,7 +116,15 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onLoadD
   return <li className="draft-product-item">
     <strong>{product.title}</strong> · {saleStopRequest?.status === 'approved' ? '판매중지' :
       product.status === 'draft' ? '초안' : product.status === 'pending' ? '승인 대기' :
-      product.status === 'approved' ? '판매 중' : product.status}
+      product.status === 'approved' ? '판매 중' : product.status === 'rejected' ? '반려' : product.status}
+    {product.rejection ? <div className="draft-image-actions">
+      {product.status === 'draft' ? null : <p>{product.isPublished ?
+        `수정안이 반려되었습니다: ${product.rejection.title}` : '등록한 상품이 반려되었습니다'}</p>}
+      <p>반려 사유: {product.rejection.reason}</p>
+      {product.status === 'draft' ? <p>고친 뒤 승인 요청을 다시 눌러 주세요</p> :
+        <button type="button" className="secondary-button" disabled={busy || !onReopen}
+          onClick={() => onReopen?.(product)}>반려 내용 고치기</button>}
+    </div> : null}
     {(product.isPublished || product.status === 'approved') && saleStopRequest?.status === 'approved' ?
       <p>판매중지 승인됨 · 신규 구매가 차단되었습니다</p> : null}
     {(product.isPublished || product.status === 'approved') && saleStopRequest?.status === 'pending' ?
@@ -138,7 +148,7 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onLoadD
         onClick={() => onCreateRevision(product)}>상품 수정안 만들기</button>
     </div> : null}
     {product.status === 'draft' ? <div className="draft-image-actions">
-      <p>사진·재고·공개 이력이 없는 미제출 초안만 삭제할 수 있습니다</p>
+      <p>사진·재고·공개 이력이 없는 초안만 삭제할 수 있습니다</p>
       <button type="button" className="secondary-button" disabled={busy}
         onClick={() => { if (window.confirm('이 상품 초안을 영구 삭제하시겠습니까?')) onDelete(product); }}>
         초안 삭제</button>
@@ -245,7 +255,7 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onLoadD
   </li>;
 }
 
-export function SellerProductView({ categories, products, stock = [], busy, onCreate, onCreateRevision, onLoadDraft, onUpdate, onDelete,
+export function SellerProductView({ categories, products, stock = [], busy, onCreate, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete,
   onUpload, onLoadImages, onOrderImages, onRemoveImage, onSubmitProposal, onSetStock,
   saleStopRequests = [], onRequestSaleStop }: ViewProps) {
   const [options, setOptions] = useState<Option[]>([{ name: '', priceWon: '' }]);
@@ -306,10 +316,10 @@ export function SellerProductView({ categories, products, stock = [], busy, onCr
     <section className="account-card profile-card" aria-labelledby="product-list-title">
       <h2 id="product-list-title">내 상품 초안</h2>
       {products.length === 0 ? <p>아직 등록한 초안이 없습니다</p> : <ul className="catalog-list">
-        {products.map((item) => <ProductDraftItem key={item.revisionId} product={item} categories={categories} busy={busy}
+        {products.map((item) => <ProductDraftItem key={`${item.revisionId}-${item.status}`} product={item} categories={categories} busy={busy}
           saleStopRequest={saleStopRequests.find((request) => request.productId === item.productId)}
           onRequestSaleStop={onRequestSaleStop}
-          onCreateRevision={onCreateRevision}
+          onCreateRevision={onCreateRevision} onReopen={onReopen}
           onLoadDraft={onLoadDraft} onUpdate={onUpdate} onDelete={onDelete}
           onUpload={onUpload} onLoadImages={onLoadImages} onOrderImages={onOrderImages}
           onRemoveImage={onRemoveImage}
@@ -419,6 +429,27 @@ export default function SellerProductsPage() {
     finally { setBusy(false); }
   }
 
+  async function reopenRejected(product: Product) {
+    if (!apiOrigin || busy || !product.rejection) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.rejection.revisionId}/reopen`, {
+        method: 'POST', credentials: 'include',
+      });
+      if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
+      if (response.status === 409) {
+        await reload();
+        setMessage('상품 상태가 바뀌어 목록을 새로 불러왔습니다. 다시 확인해 주세요');
+        return;
+      }
+      if (!response.ok) { setMessage('반려된 내용을 초안으로 되돌리지 못했습니다. 잠시 뒤 다시 시도해 주세요'); return; }
+      await reload();
+      setMessage('반려된 내용을 초안으로 되돌렸습니다. 고친 뒤 승인 요청을 다시 눌러 주세요');
+    } catch { setMessage('상품 서버에 연결할 수 없습니다'); }
+    finally { setBusy(false); }
+  }
+
   async function loadDraft(product: Product): Promise<Draft> {
     if (!apiOrigin) throw new Error('API origin unavailable');
     const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}`,
@@ -454,7 +485,7 @@ export default function SellerProductsPage() {
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
       if (!response.ok) { setMessage('초안을 삭제하지 못했습니다. 사진·재고·제출 또는 공개 이력을 확인해 주세요'); return; }
       await reload();
-      setMessage('미제출 상품 초안을 삭제했습니다');
+      setMessage('상품 초안을 삭제했습니다');
     } catch { setMessage('초안 삭제 서버에 연결할 수 없습니다'); }
     finally { setBusy(false); }
   }
@@ -578,7 +609,7 @@ export default function SellerProductsPage() {
     {state === 'unavailable' ? <p role="alert">상품 정보를 불러올 수 없습니다</p> : null}
     {state === 'ready' ? <><SellerProductView categories={categories} products={products} stock={stock} busy={busy}
       saleStopRequests={saleStopRequests} onRequestSaleStop={requestSaleStop}
-      onCreate={create} onCreateRevision={createRevision} onLoadDraft={loadDraft} onUpdate={updateDraft} onDelete={removeDraft}
+      onCreate={create} onCreateRevision={createRevision} onReopen={reopenRejected} onLoadDraft={loadDraft} onUpdate={updateDraft} onDelete={removeDraft}
       onUpload={upload} onLoadImages={loadImages} onOrderImages={orderImages}
       onRemoveImage={removeImage}
       onSubmitProposal={submitProposal} onSetStock={updateStock} />

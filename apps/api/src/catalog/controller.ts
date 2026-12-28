@@ -290,6 +290,22 @@ export class CatalogController {
     }
   }
 
+  @Post('seller/products/:productId/revisions/:revisionId/reopen')
+  async reopenRejectedProduct(@Req() request: RequestHeaders,
+    @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
+    requireOrigin(request);
+    const actor = await this.seller(request);
+    try { return await this.drafts().reopen(actor, productId, revisionId); }
+    catch (error) {
+      if (error instanceof Error && error.message === 'Invalid proposal target') throw new BadRequestException();
+      if (error instanceof Error && error.message === 'Forbidden') throw new ForbiddenException();
+      if (error instanceof Error && ['Rejected revision required', 'Latest revision required'].includes(error.message)) {
+        throw new ConflictException({ status: 'reopen_conflict', reason: error.message });
+      }
+      throw error;
+    }
+  }
+
   @Post('seller/products/:productId/revisions/:revisionId/submit')
   async submitProductDraft(@Req() request: RequestHeaders,
     @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
@@ -528,11 +544,15 @@ export class CatalogController {
     @Body() body: unknown) {
     requireOrigin(request);
     const actor = await this.admin(request);
-    const reason = body && typeof body === 'object' ? (body as Record<string, unknown>).reason : undefined;
-    try { return await this.reviews().reject(actor, revisionId, reason as string); }
+    const { reason, proposedAt } = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    try { return await this.reviews().reject(actor, revisionId, reason as string, proposedAt); }
     catch (error) {
-      if (error instanceof Error && ['Invalid proposal target', 'Review reason required'].includes(error.message)) {
+      if (error instanceof Error && ['Invalid proposal target', 'Review reason required',
+        'Invalid proposal time'].includes(error.message)) {
         throw new BadRequestException({ status: 'invalid_review', reason: error.message });
+      }
+      if (error instanceof Error && error.message === 'Proposal changed') {
+        throw new ConflictException({ status: 'proposal_changed' });
       }
       if (error instanceof Error && error.message === 'Pending proposal required') {
         throw new ConflictException({ status: 'not_pending' });
@@ -542,16 +562,23 @@ export class CatalogController {
   }
 
   @Post('admin/proposals/:revisionId/approve')
-  async approveProposal(@Req() request: RequestHeaders, @Param('revisionId') revisionId: string) {
+  async approveProposal(@Req() request: RequestHeaders, @Param('revisionId') revisionId: string,
+    @Body() body: unknown) {
     requireOrigin(request);
+    const { proposedAt } = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const actor = await this.admin(request);
     this.requireLocalUpload();
     try {
       return await this.reviews().approve(actor, revisionId, this.localUploadStore(),
         (bytes) => scanImageWithClamd(bytes, { host: '127.0.0.1',
-          port: Number(process.env.CLAMD_PORT ?? 3310), timeoutMs: 15000 }));
+          port: Number(process.env.CLAMD_PORT ?? 3310), timeoutMs: 15000 }), proposedAt);
     } catch (error) {
-      if (error instanceof Error && error.message === 'Invalid proposal target') throw new BadRequestException();
+      if (error instanceof Error && ['Invalid proposal target', 'Invalid proposal time'].includes(error.message)) {
+        throw new BadRequestException();
+      }
+      if (error instanceof Error && error.message === 'Proposal changed') {
+        throw new ConflictException({ status: 'proposal_changed' });
+      }
       if (error instanceof Error && ['Pending proposal required', 'One thumbnail required',
         'Invalid image', 'Image set changed', 'Option required', 'Image scan rejected',
         'Active product reservation'].includes(error.message)) {

@@ -120,3 +120,40 @@ test('seller enters exact option quantity and sees approval-pending stock separa
   assert.match(html, /type="number"[^>]*min="0"/);
   assert.match(html, /수량 적용/);
 });
+
+const rejection = { revisionId: 'rejected', title: '새 고추', reason: '대표 사진이 흐립니다', reviewedAt: '2026-12-29T01:00:00.000Z' };
+const rejectedView = (product, extra = {}) => renderToStaticMarkup(createElement(SellerProductView, {
+  categories: [], products: [product], busy: false, onCreate: () => {}, onCreateRevision: () => {}, onReopen: () => {}, ...extra }));
+
+test('a rejected first product shows the reason and one way to fix it', () => {
+  const html = rejectedView({ productId: 'product', revisionId: 'rejected', title: '고추', status: 'rejected', rejection });
+  assert.match(html, /<strong>고추<\/strong> · 반려/);
+  assert.match(html, /반려 사유: 대표 사진이 흐립니다/);
+  assert.match(html, /반려 내용 고치기/);
+  assert.doesNotMatch(html, /초안 수정|승인 요청|상품 수정안 만들기|판매 중/);
+});
+
+test('a rejected change shows its reason without replacing the selling product', () => {
+  const product = { productId: 'product', revisionId: 'live', title: '고추', status: 'approved', isPublished: true, rejection };
+  const html = rejectedView(product);
+  assert.match(html, /· 판매 중/);
+  assert.match(html, /수정안이 반려되었습니다: 새 고추/);
+  assert.match(html, /반려 내용 고치기/);
+  assert.match(html, /상품 수정안 만들기/);
+  assert.match(html, /현재 판매 중인 상품은 그대로 유지됩니다/);
+  const stopped = rejectedView(product, { saleStopRequests: [{ id: 's', productId: 'product', status: 'approved', reason: '중단' }] });
+  assert.match(stopped, /판매중지 상태는 유지됩니다/);
+  assert.doesNotMatch(stopped, /판매 중/);
+});
+
+test('a reopened draft keeps the reason visible while it is being fixed', () => {
+  const html = rejectedView({ productId: 'product', revisionId: 'rejected', title: '고추', status: 'draft', rejection });
+  assert.match(html, /반려 사유: 대표 사진이 흐립니다/);
+  assert.match(html, /초안 수정/);
+  assert.doesNotMatch(html, /반려 내용 고치기/);
+  assert.match(readFileSync(new URL('../app/account/seller/products/page.tsx', import.meta.url), 'utf8'),
+    /revisions\/\$\{product\.rejection\.revisionId\}\/reopen/);
+  // 제출 전 편집 내용이 반려 뒤 되돌린 초안에 다시 나타나지 않게 상태가 바뀌면 새로 그린다.
+  assert.match(readFileSync(new URL('../app/account/seller/products/page.tsx', import.meta.url), 'utf8'),
+    /key=\{`\$\{item\.revisionId\}-\$\{item\.status\}`\}/);
+});

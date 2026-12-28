@@ -78,3 +78,17 @@ test('operator sees product approval only after authenticated review images load
     /admin\/proposals\/\$\{revisionId\}\/approve/);
   assert.doesNotMatch(html, /quarantine\/|objectKey/);
 });
+
+test('a review decision carries the shown request time and a resubmission starts a new review', () => {
+  const source = readFileSync(new URL('../app/account/admin/proposals/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /key=\{`\$\{item\.revisionId\}-\$\{item\.proposedAt\}`\}/);
+  assert.match(source, /JSON\.stringify\(\{ reason, proposedAt \}\)/);
+  assert.match(source, /JSON\.stringify\(\{ proposedAt \}\)/);
+  assert.equal([...source.matchAll(/response\.status === 409\) \{ await refreshAfterConflict\(response, failure\); return; \}/g)].length, 2);
+  assert.match(source, /async function refreshAfterConflict[\s\S]{0,250}?await load\(\);/);
+  const html = renderToStaticMarkup(createElement(AdminProposalView, {
+    proposals: [{ productId: 'product', revisionId: 'revision', title: '시험 고추', sellerName: '농가 A',
+      proposedAt: '2026-09-27', description: '가상 상품', originLabel: '전국', shippingMode: 'seller_direct',
+      options: [], thumbnailCount: 0, detailImageCount: 0 }], busy: false, onReject: () => {} }));
+  assert.match(html, /반려 사유는 판매자에게 보입니다/);
+});
