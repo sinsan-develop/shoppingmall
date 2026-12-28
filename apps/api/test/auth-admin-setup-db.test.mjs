@@ -187,7 +187,12 @@ test('an existing admin grant without an email identity still blocks initial pro
   }
 });
 
-test('resending the admin link while the owner completes the setup leaves one working admin', {
+for (const [locked, pauseAfter, resend] of [
+  // 설정이 먼저 끝나면 재발송은 이미 있는 관리자로 거절된다
+  ['the admin role', /^SELECT account_id,seller_id FROM account_roles WHERE role='admin' FOR UPDATE/, 'Initial admin exists'],
+  // 재발송이 이메일까지 잠갔으면 설정이 기다렸다가 끝난다. 새 링크로는 비밀번호를 다시 정할 수 없다
+  ['the admin email', /^SELECT disabled_at FROM accounts WHERE id=\$1 FOR/, 'ok'],
+]) test(`resending the admin link after locking ${locked} while the owner completes the setup leaves one working admin`, {
   skip: !systemId,
 }, async () => {
   const pool = await isolatedPool();
@@ -207,11 +212,48 @@ test('resending the admin link while the owner completes the setup leaves one wo
   try {
     await provision(pool);
     const token = new URL(messages[0].url).hash.slice('#token='.length);
-    const results = await overlap(pool, /^SELECT disabled_at FROM accounts WHERE id=\$1 FOR/,
-      provision, () => completeAdminSetup(pool, token, password, now, source), { mustWait: false });
-    // 설정이 먼저 끝나므로 재발송은 이미 있는 관리자로 거절된다
-    assert.deepEqual(outcomes(results), ['Initial admin exists', 'ok']);
+    const results = await overlap(pool, pauseAfter,
+      provision, () => completeAdminSetup(pool, token, password, now, source), { mustWait: resend === 'ok' });
+    assert.deepEqual(outcomes(results), [resend, 'ok']);
+    for (const message of messages.slice(1)) await assert.rejects(completeAdminSetup(pool,
+      new URL(message.url).hash.slice('#token='.length), 'another-password-456', now, source), /Invalid action token/);
     assert.ok((await new AuthRepository(pool).loginEmail(email, password, 'admin')).token);
+  } finally {
+    await removeFixture(pool, email);
+    await fixtureLock.query("SELECT pg_advisory_unlock(hashtext('auth-admin-qa-fixture'))");
+    fixtureLock.release();
+    await pool.end();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
+test('resending the admin link while the configured owner logs in refuses the resend and keeps the login', {
+  skip: !systemId,
+}, async () => {
+  const pool = await isolatedPool();
+  const fixtureLock = await pool.connect();
+  await fixtureLock.query("SELECT pg_advisory_lock(hashtext('auth-admin-qa-fixture'))");
+  const email = `admin+${randomUUID()}@example.invalid`;
+  const password = 'isolated-owner-password-123';
+  const now = new Date();
+  const source = `qa-${randomUUID()}`;
+  const messages = [];
+  const env = { AUTH_DELIVERY_MODE: 'mock', APP_ENV: 'development', API_HOST: '127.0.0.1',
+    AUTH_LINK_ORIGIN: 'http://127.0.0.1:9091' };
+  const original = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const provision = (db) => provisionInitialAdmin(db, { email, ownerConfirmed: true, operatorId: 'qa-operator',
+    source, now, mockSink: async (message) => messages.push(message) });
+  try {
+    await provision(pool);
+    const token = new URL(messages[0].url).hash.slice('#token='.length);
+    await completeAdminSetup(pool, token, password, now, source);
+    const results = await overlap(pool, /^SELECT disabled_at FROM accounts WHERE id=\$1 FOR/,
+      provision, () => new AuthRepository(pool).loginEmail(email, password, 'admin'));
+    assert.deepEqual(outcomes(results), ['Initial admin exists', 'ok']);
+    assert.equal((await new AuthRepository(pool).getSession(results[1].value.token)).role, 'admin');
   } finally {
     await removeFixture(pool, email);
     await fixtureLock.query("SELECT pg_advisory_unlock(hashtext('auth-admin-qa-fixture'))");
