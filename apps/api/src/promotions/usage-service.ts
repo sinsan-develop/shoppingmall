@@ -127,8 +127,10 @@ export class PromotionUsageService {
     const own = reservation.rows[0];
     if (!own || own.status !== 'ACTIVE' || own.expiresAt <= new Date() ||
         expiresAt > own.expiresAt || expiresAt <= new Date()) throw new Error('Reservation unavailable');
-    const resolved = await Promise.all(requested.map(async (item) => this.resolve(client, accountId,
-      item.selector, item.kind, item.shipmentKey)));
+    // One at a time: a refused coupon must leave no lookup behind to run after the caller's ROLLBACK.
+    const resolved: Resolved[] = [];
+    for (const item of requested)
+      resolved.push(await this.resolve(client, accountId, item.selector, item.kind, item.shipmentKey));
     const existing = await client.query<UseRow>(`SELECT id,account_id AS "accountId",
       campaign_id AS "campaignId",version_id AS "versionId",grant_id AS "grantId",
       reservation_id AS "reservationId",shipment_key AS "shipmentKey",status
