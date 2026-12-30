@@ -15,7 +15,8 @@
   - 개발 서버: 옛 로컬 브랜치 1개와 원격 추적 브랜치 8개를 지웠다. main에 직접 병합된 이력이 없는 것은 같은 커밋이 병합된 PR #13·#15·#16·#17·#18·#22에 남아 있음을 먼저 확인했다. 없어진 브랜치를 가리키던 Git 가져오기 설정은 main으로 바로잡았다.
   - 파일: 로컬의 빈 `.worktrees`와 다시 만들 수 있는 빌드 결과(`apps/web/.next`, `apps/api/dist`), 서버의 빈 폴더 `/home/daon/deploy/shoppingmall`을 지웠다. 로컬 Git 저장 공간은 이력을 버리지 않고 압축해 346MB에서 12MB가 됐다.
   - 서버 이미지: 어울몰 전용 이미지나 멈춘 컨테이너는 없다. 어울몰은 공용 `node:24.22.1-bookworm-slim`만 쓴다. 다른 프로젝트의 이미지·볼륨·빌드 캐시는 건드리지 않았다.
-  - 남겨 둔 것(삭제 여부 확인 필요): 서버 DB 백업 7개, 로컬 `legacy-onedrive/`, `WORK_STATUS.local-20261015.md`, `.superpowers/`, `D:/tmp/shoppingmall-*` 시험 증거와 설치 파일, 로컬 Git 태그.
+  - 시험 자료 삭제(신산님 '시험 자료 삭제'): `D:/tmp/shoppingmall-*` 폴더 35개와 `.superpowers/`를 지웠다(파일 511개, 274MB). 아래 기록이 가리키는 그 폴더의 화면 사진·결과 파일·APK(N07·N08 배포본 포함)는 이제 PC에 없다. 기록에 적힌 결과와 SHA-256은 당시 값이다. APK가 필요하면 [모바일 개발 안내](docs/MOBILE_DEVELOPMENT_GUIDE.md)대로 다시 만든다.
+  - 남겨 둔 것: 서버 DB 백업 7개, 로컬 `legacy-onedrive/`, `WORK_STATUS.local-20261015.md`, `.serena/`, `apps/web`의 `AGENTS.md`·`CLAUDE.md`, 로컬 Git 태그.
   - 확인: 정리 뒤 API 상태·상품·분류, 웹 첫 화면·로그인 200, 재시작 0회. 정리 중 API 상태 503과 상품 조회 500이 한 번씩 나왔다. 서버 부하 평균 약 16(2코어)에서 DB 연결 시간이 초과된 것이고 곧 회복했다. 그때 서버에서는 다른 프로젝트의 시험과 DB 작업이 돌고 있었다.
 
 ### 현재 상태별 개수
