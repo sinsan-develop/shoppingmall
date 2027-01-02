@@ -352,7 +352,7 @@ test('seller and admin SHIPPED reject approved, processing and review-required r
                 trackingNumber: `QABLOCK${refundStatus.replaceAll('_', '')}` },
               reason: '미결 환불 출고 차단', customerMessage: '환불 상태를 먼저 확인합니다',
             });
-        await assert.rejects(operation, /Fulfillment conflict/,
+        await assert.rejects(operation, { message: 'Fulfillment conflict', cause: 'Refund in progress' },
           `${mode} must block ${refundStatus}`);
         const fulfillment = (await pool.query(`SELECT status,version,
           (SELECT count(*)::int FROM shipment_fulfillment_events e

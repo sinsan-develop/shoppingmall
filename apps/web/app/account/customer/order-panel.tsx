@@ -103,7 +103,7 @@ export function CustomerOrderPanel({ apiOrigin, onClaimCreated }: { apiOrigin: s
     } finally { if (!signal?.aborted) setListBusy(false); }
   }
 
-  /** saved: 이 탭에 저장된 번호를 자동으로 여는 경우. 다른 고객의 번호면 조용히 지운다. */
+  /** saved: 장바구니가 이 탭에 저장한 번호를 자동으로 여는 경우. 다른 고객의 번호면 조용히 지운다. 여기서 조회한 번호는 저장하지 않는다. */
   async function show(requestedId: string, saved = false) {
     const id = requestedId.trim();
     if (!id) return;
@@ -119,7 +119,6 @@ export function CustomerOrderPanel({ apiOrigin, onClaimCreated }: { apiOrigin: s
       if (found) {
         // 입력란은 건드리지 않는다. 늦게 온 응답이 입력 중인 번호를 바꾸게 된다
         setOrder(found);
-        window.sessionStorage.setItem(orderStorageKey, found.id);
       } else if (saved && (response.status === 404 || response.status === 400)) {
         window.sessionStorage.removeItem(orderStorageKey);
       } else fail(orderFailure(response.status));

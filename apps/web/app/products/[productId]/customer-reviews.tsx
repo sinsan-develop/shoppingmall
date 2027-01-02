@@ -19,7 +19,7 @@ export function PublicCustomerReviewsView({ productId,items,nextCursor,busy,load
   function report(event: FormEvent<HTMLFormElement>,reviewId: string) {
     event.preventDefault();
     const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
-    if (reason) onReport(reviewId,reason);
+    onReport(reviewId,reason);
   }
   return <section className="detail-description" aria-labelledby="customer-reviews-title">
     <h2 id="customer-reviews-title">구매 확인 리뷰</h2>
@@ -27,7 +27,7 @@ export function PublicCustomerReviewsView({ productId,items,nextCursor,busy,load
     <button type="button" className="secondary-button" disabled={busy || loading}
       onClick={onReload}>공개 리뷰 새로고침</button>
     {loading ? <p role="status">공개 리뷰를 불러오는 중</p> : items.length === 0 ?
-      <p>공개된 리뷰가 없습니다.</p> : <ol>{items.map((item) => <li key={item.id}>
+      message ? null : <p>공개된 리뷰가 없습니다.</p> : <ol>{items.map((item) => <li key={item.id}>
         <p><strong>평점 {item.rating}점</strong> · {new Date(item.createdAt).toLocaleDateString('ko-KR')}</p>
         <p>{item.body}</p>
         {apiOrigin && item.imageIds.length ? <div className="detail-thumb-list">
@@ -92,6 +92,9 @@ export function PublicCustomerReviews({ productId }: { productId: string }) {
 
   async function report(reviewId: string,reason: string) {
     if (!apiOrigin || busy) return;
+    if (!reason) {
+      setReportMessages((previous) => ({ ...previous,[reviewId]: '신고 사유를 입력해 주세요' })); return;
+    }
     setBusy(true);
     setReportMessages((previous) => ({ ...previous,[reviewId]: '' }));
     try {
@@ -100,7 +103,8 @@ export function PublicCustomerReviews({ productId }: { productId: string }) {
         body: JSON.stringify({ reason }),
       });
       const result = response.ok ? '신고가 접수되었습니다' :
-        response.status === 401 || response.status === 403 ? '구매자 로그인 후 신고할 수 있습니다' :
+        response.status === 401 || response.status === 403 ?
+          '구매자 로그인 후 신고할 수 있습니다. 다른 역할이면 로그아웃한 뒤 구매자로 다시 로그인해 주세요' :
         response.status === 404 ? '더 이상 공개되지 않는 리뷰입니다. 목록을 새로고침해 주세요' :
         response.status === 409 ? '이미 다른 사유로 신고한 리뷰입니다' :
         '신고 결과를 확인하지 못했습니다. 같은 사유로 다시 시도해 주세요';

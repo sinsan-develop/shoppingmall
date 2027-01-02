@@ -33,6 +33,7 @@ test('monitoring view shows definitions, source links, exceptions, and filter co
     '/account/admin/support/claims?id=claim-1',
     '/account/admin/fulfillment?id=shipment-1'])
     assert.ok(html.includes(href), href);
+  assert.match(html, /<a class="text-link" href="\/account">내 계정으로<\/a>/);
   assert.match(html, /type="date"/);
   assert.match(html, /새로고침/);
 });

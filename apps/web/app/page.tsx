@@ -1,3 +1,4 @@
+import { HomeAccountLinks } from './home-account-links';
 import HomeCatalog from './home-catalog';
 import { HomeContentProvider, HomeEvents, HomeMenu, HomeRecommendations } from './home-merchandising';
 
@@ -16,7 +17,7 @@ export default function Page() {
             <input id="home-search" name="q" type="search" placeholder="상품명 또는 판매자 검색" />
             <button type="submit" aria-label="상품 검색">⌕</button>
           </form>
-          <a className="text-link" href="/login">로그인</a>
+          <HomeAccountLinks />
         </div>
         <HomeMenu />
       </header>

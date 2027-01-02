@@ -28,7 +28,7 @@ test('customer controls offer sign-in advice and only a sold-out published optio
 
 test('signed-in non-customer role is told to use a buyer role, not to log in again', () => {
   const forbidden = view({ access: 'forbidden' });
-  assert.match(forbidden, /구매자 역할로 전환/);
+  assert.match(forbidden, /로그아웃한 뒤 구매자 역할로 다시 로그인/);
   assert.doesNotMatch(forbidden, /로그인 후/);
   assert.doesNotMatch(forbidden, /재입고 신청<\/button>/);
 });

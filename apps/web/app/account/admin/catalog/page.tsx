@@ -23,7 +23,7 @@ export function AdminCatalogView({ majors, minors, sellerCategories, sellers, bu
   return <div className="catalog-admin-grid">
     <section className="account-card profile-card" aria-labelledby="product-category-title">
       <h2 id="product-category-title">상품 분류</h2>
-      <p>대분류 → 소분류 → 상품 순서입니다. 상품 등록 화면은 다음 단계에서 연결합니다</p>
+      <p>대분류 → 소분류 → 상품 순서입니다. 상품은 판매자 화면에서 등록합니다</p>
       <form className="account-form" onSubmit={(event) => submit(event, 'majors')}>
         <h3>대분류 등록</h3><label htmlFor="major-name">대분류 이름</label>
         <input id="major-name" name="name" required maxLength={80} />

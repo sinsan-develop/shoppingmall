@@ -10,7 +10,7 @@ import { assertPgMockBootConfig, assertPgMockRequest, attestPgMockDatabase, type
 import { PgMockError, PgMockRegistry, pgMockBody, pgMockUuid, type PgMockFlow,
   type PreparedAttempt } from './pg-mock-registry.js';
 import { processVerifiedPaymentEvent } from './processor.js';
-import { findAttemptByKey, insertAttempt } from './repository.js';
+import { findAttemptByKey, insertAttempt, reservationCancelled } from './repository.js';
 import { getPaymentAttempt, recordVerifiedPaymentEvent } from './service.js';
 
 /** Keeps browser attempts apart from the plain mock ones that share the table. */
@@ -36,6 +36,8 @@ async function prepareAttempt(pool: Pool, accountId: string, orderId: string, re
       ORDER BY e.received_at LIMIT 1`, [orderId, fingerprint])).rows[0];
     if (waiting) throw new PgMockError(409, { status: 'reconcile_required', attemptId: waiting.id });
     if (!order.open || order.payableWon < 1) throw new PgMockError(409);
+    if (await reservationCancelled(client, orderId))
+      throw new PgMockError(409, { status: 'pg_mock_conflict', reason: 'Reservation cancelled' });
     const prior = await findAttemptByKey(client, orderId, requestId);
     if (prior && (prior.requestFingerprint !== fingerprint || prior.status !== 'PENDING')) throw new PgMockError(409);
     const providerOrderId = prior?.providerOrderId ??

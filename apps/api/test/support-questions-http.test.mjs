@@ -34,5 +34,12 @@ test('support question HTTP routes enforce session and Origin before database wo
           origin: 'http://127.0.0.1:9091' }, body: JSON.stringify({ messageId: randomUUID() }),
       });
       assert.equal(adminPublish.status, 401);
+      for (const [requestOrigin, status] of [['http://evil.invalid', 403], ['http://127.0.0.1:9091', 401]]) {
+        const adminHide = await fetch(`${base}/admin/support/questions/${id}/hide`, {
+          method: 'POST', headers: { 'content-type': 'application/json', origin: requestOrigin },
+          body: JSON.stringify({ reason: '개인정보 포함' }),
+        });
+        assert.equal(adminHide.status, status);
+      }
     } finally { await app.close(); }
   });

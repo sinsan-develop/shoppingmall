@@ -166,7 +166,10 @@ export async function readCustomerRefundCase(client: PoolClient, caseId: string)
   const history = await client.query(`SELECT from_status AS "fromStatus",to_status AS "toStatus",
     created_at AS "createdAt" FROM refund_case_events WHERE refund_case_id=$1
     ORDER BY created_at,id`, [caseId]);
-  return { ...summary, lines, history: history.rows };
+  const decision = (await client.query<{ decisionReason: string | null }>(
+    'SELECT decision_reason AS "decisionReason" FROM refund_cases WHERE id=$1', [caseId])).rows[0];
+  return { ...summary, lines, history: history.rows,
+    decisionReason: summary.status === 'REJECTED' ? decision?.decisionReason ?? null : null };
 }
 
 export async function readAdminRefundCase(client: PoolClient, caseId: string) {
@@ -176,7 +179,8 @@ export async function readAdminRefundCase(client: PoolClient, caseId: string) {
     pre_shipment_confirmed_by AS "preShipmentConfirmedBy",
     pre_shipment_confirmed_at AS "preShipmentConfirmedAt",policy_code AS "policyCode",
     policy_version AS "policyVersion",decision_by AS "decisionBy",
-    decision_reason AS "decisionReason" FROM refund_cases WHERE id=$1`, [caseId])).rows[0];
+    decision_reason AS "decisionReason",post_shipment_claim_id AS "postShipmentClaimId"
+    FROM refund_cases WHERE id=$1`, [caseId])).rows[0];
   const lines = await readLines(client, caseId, true);
   const history = (await client.query(`SELECT from_status AS "fromStatus",to_status AS "toStatus",
     actor_account_id AS "actorAccountId",actor_role AS "actorRole",reason,

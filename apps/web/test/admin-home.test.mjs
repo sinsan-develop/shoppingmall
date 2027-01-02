@@ -41,7 +41,8 @@ test('preview names configured content and explains excluded targets before publ
     busy: false, onChange: () => {}, onSave: () => {}, onPreview: () => {}, onPublish: () => {}, onRestore: () => {},
   }));
   assert.match(html, /미리보기 결과.*제철 기획.*제철 모음.*햇고추/s);
-  assert.match(html, /no_sellable_products/);
+  assert.match(html, /기획전 · 제철 모음: 판매 가능한 상품이 없습니다/);
+  assert.doesNotMatch(html, /no_sellable_products|event-1:/);
 });
 
 test('preview counts only what customers can see now and explains scheduled or hidden items', () => {
@@ -109,4 +110,57 @@ test('saving disables in-flight menu and event edits so the response cannot eras
   }));
   assert.match(html, /<fieldset[^>]*disabled=""[^>]*><legend>메뉴 1<\/legend>/);
   assert.match(html, /<fieldset[^>]*disabled=""[^>]*><legend>기획전 1<\/legend>/);
+});
+
+function buttons(node, found = []) {
+  if (Array.isArray(node)) node.forEach((item) => buttons(item, found));
+  else if (node?.props) {
+    if (node.type === 'button') found.push(node);
+    buttons(node.props.children, found);
+  }
+  return found;
+}
+const empty = { menu: [], events: [], recommendations: [] };
+const base = { draft: { version: 2, payload: empty }, categories: [], sellers: [], products: [],
+  history: [], preview: null, busy: false, onChange: () => {}, onSave: () => {}, onPreview: () => {},
+  onPublish: () => {}, onRestore: () => {} };
+
+test('preview explains a broken link behind a hidden menu and names unsellable recommendations', () => {
+  const payload = { menu: [{ id: 'menu-1', label: '봄나물', displayOrder: 0, visible: false,
+    target: { type: 'product', id: 'gone' } }], events: [], recommendations: ['product-9'] };
+  const html = renderToStaticMarkup(createElement(AdminHomeView, { ...base,
+    draft: { version: 2, payload }, preview: { payload, excluded: [
+      { kind: 'recommendation', id: 'product-9', reason: 'not_sellable', title: '지난 딸기' },
+      { kind: 'menu', id: 'menu-1', reason: 'hidden_invalid_target' },
+    ] } }));
+  assert.match(html, /메뉴 · 봄나물: 숨긴 메뉴지만 연결 대상을 볼 수 없어 공개할 수 없습니다/);
+  assert.match(html, /추천 상품 · 지난 딸기: 지금 판매할 수 없는 상품입니다/);
+  assert.match(html, /<li>지난 딸기 · 고객 화면 비노출<\/li>/);
+  assert.doesNotMatch(html, /hidden_invalid_target|not_sellable/);
+});
+
+test('reloading or restoring asks before unsaved edits are lost', () => {
+  const calls = [];
+  const asked = [];
+  let answer = false;
+  globalThis.window = { confirm: (text) => { asked.push(text); return answer; } };
+  try {
+    const press = (dirty, label) => buttons(AdminHomeView({ ...base, dirty,
+      history: [{ id: 'old', publishedByAccountId: 'a', publishedAt: '2026-10-01T00:00:00Z' }],
+      onReload: () => calls.push('reload'), onRestore: (id) => calls.push(id) }))
+      .find((item) => item.props.children === label).props.onClick();
+    press(true, '서버 내용 다시 불러오기');
+    press(true, '이 공개본으로 복구');
+    press(false, '이 공개본으로 복구');
+    assert.deepEqual(calls, []);
+    assert.match(asked[0], /저장하지 않은 편집/);
+    assert.match(asked[1], /저장하지 않은 편집/);
+    assert.doesNotMatch(asked[2], /저장하지 않은 편집/);
+    press(false, '서버 내용 다시 불러오기');
+    assert.equal(asked.length, 3);
+    answer = true;
+    press(true, '서버 내용 다시 불러오기');
+    press(true, '이 공개본으로 복구');
+    assert.deepEqual(calls, ['reload', 'reload', 'old']);
+  } finally { delete globalThis.window; }
 });

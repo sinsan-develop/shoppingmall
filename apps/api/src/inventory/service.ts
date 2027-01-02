@@ -179,7 +179,14 @@ export class InventoryService {
          VALUES ($1,'admin','inventory.increase_approve','stock_change_request',$2)`,
         [actor.accountId, requestId],
       );
-      if (stock.rows[0].sellable_quantity === 0 && approved.sellable > 0) {
+      const held = await client.query<{ quantity: number }>(
+        `SELECT coalesce(sum(l.quantity),0)::int AS quantity FROM checkout_reservation_lines l
+         JOIN checkout_reservations h ON h.id=l.reservation_id
+         WHERE l.option_id=$1 AND h.status='ACTIVE' AND h.expires_at>clock_timestamp()`, [optionId],
+      );
+      // Customers see fully held stock as sold out and may ask for a restock notice then.
+      if (stock.rows[0].sellable_quantity <= held.rows[0].quantity &&
+          approved.sellable > held.rows[0].quantity) {
         const publicOption = await client.query(
           `SELECT 1 FROM product_publications pub
            JOIN product_revisions r ON r.id=pub.revision_id AND r.status='approved'

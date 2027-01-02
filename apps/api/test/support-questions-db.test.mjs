@@ -96,6 +96,36 @@ test('pre-purchase question, multiple seller replies and admin publication stay 
       assert.deepEqual(history.messages.map((row) => row.body), ['첫 답변','수정 답변']);
       assert.deepEqual(history.messages.map((row) => row.events.map((event) => event.action)),
         [['SUBMITTED','PUBLISHED'],['SUBMITTED','PUBLISHED']]);
+      assert.equal((await support.getSellerQuestion(client, seller, question.id)).productName, '질문 시험 상품');
+      assert.deepEqual((await support.listSellerQuestions(client, seller, sellerAccount, { limit: 20 }))
+        .items.map((row) => row.productName), ['질문 시험 상품']);
+      await client.query('SAVEPOINT before_hide');
+      const hide = { questionId: question.id, adminAccountId: admin, reason: '개인정보 포함' };
+      await support.hideQuestion(client, hide);
+      await support.hideQuestion(client, hide);
+      assert.deepEqual((await client.query(`SELECT message_id,reason FROM support_question_message_events e
+        JOIN support_question_messages m ON m.id=e.message_id
+        WHERE m.question_id=$1 AND e.action='HIDDEN'`, [question.id])).rows,
+      [{ message_id: second.id, reason: '개인정보 포함' }], 'hiding closes the public answer once');
+      assert.deepEqual(await support.listPublicQuestionAnswers(client, product), []);
+      const hidden = await support.getCustomerQuestion(client, customer, question.id);
+      assert.equal(hidden.status, 'HIDDEN');
+      assert.deepEqual(hidden.messages.map((row) => row.body), ['첫 답변','수정 답변']);
+      await assert.rejects(() => support.hideQuestion(client, { ...hide, reason: '다른 사유' }),
+        /Support question hidden/);
+      await assert.rejects(() => support.publishQuestionMessage(client, { questionId: question.id,
+        messageId: second.id, adminAccountId: admin }), /Support question hidden/);
+      await assert.rejects(() => support.replyToQuestion(client, { questionId: question.id,
+        sellerId: seller, actorAccountId: sellerAccount, body: '숨긴 뒤 답변',
+        idempotencyKey: randomUUID() }), /Support question hidden/);
+      const unanswered = await support.createQuestion(client, { ...input,
+        body: '답변 없는 문의', idempotencyKey: randomUUID() });
+      await support.hideQuestion(client, { ...hide, questionId: unanswered.id });
+      assert.equal((await support.getCustomerQuestion(client, customer, unanswered.id)).status, 'HIDDEN');
+      assert.deepEqual((await client.query(`SELECT details->>'reason' AS reason FROM audit_events
+        WHERE action='support.question_hidden' AND target_id=$1`, [unanswered.id])).rows,
+      [{ reason: '개인정보 포함' }]);
+      await client.query('ROLLBACK TO SAVEPOINT before_hide');
       await client.query("UPDATE product_revisions SET status='rejected' WHERE id=$1", [revision]);
       assert.deepEqual(await support.listPublicQuestionAnswers(client, product), [],
         'non-approved current revision cannot expose Q&A');

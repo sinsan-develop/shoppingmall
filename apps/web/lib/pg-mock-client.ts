@@ -1,7 +1,9 @@
+import { customerLoginText } from './customer-login-text';
+
 const proof = /^[A-Za-z0-9_-]{43}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class PgMockHttpError extends Error {
-  constructor(public readonly status: number, public readonly detail: { status?: string; expiresAt?: string; attemptId?: string } = {}) { super('PG 모의 결제 요청 실패'); }
+  constructor(public readonly status: number, public readonly detail: { status?: string; expiresAt?: string; attemptId?: string; reason?: string } = {}) { super('PG 모의 결제 요청 실패'); }
 }
 export type PgMockKind = 'paid' | 'declined' | 'pending' | 'review' | 'cancelled' | 'failed' | 'unconfirmed';
 export type PgMockOrder = { id: string; status: string };
@@ -84,14 +86,15 @@ export function createPgMockClient(config: { webOrigin: string; randomBytes: () 
         return { kind: 'ready', authorizeUrl: result.authorizeUrl, amountWon: result.attempt.amountWon };
       } catch (error) {
         if (!(error instanceof PgMockHttpError)) throw new Error('결제창을 열지 못했습니다. 같은 버튼으로 다시 확인해 주세요');
-        const { status, expiresAt, attemptId } = error.detail;
+        const { status, expiresAt, attemptId, reason } = error.detail;
         if (error.status === 409 && status === 'transaction_active')
           throw new Error(`이전 결제창이 아직 열려 있습니다. ${new Date(expiresAt ?? '').toLocaleTimeString('ko-KR')} 이후 다시 시작해 주세요`);
         if (error.status >= 500) throw new Error('결제창을 열지 못했습니다. 같은 버튼으로 다시 확인해 주세요');
         draft = undefined;
         if (error.status === 409 && status === 'reconcile_required' && attemptId) return { kind: 'unconfirmed', attemptId };
-        throw new Error(error.status === 401 || error.status === 403 ? '구매자 역할로 로그인해 주세요' : error.status === 429 ? '결제 시도가 많습니다. 잠시 후 다시 시작해 주세요' :
-          error.status === 404 ? '이 주문은 PG 모의 결제를 사용할 수 없습니다' : '주문·결제 상태가 변경됐습니다. 본인 주문을 다시 확인해 주세요');
+        throw new Error(error.status === 401 || error.status === 403 ? customerLoginText : error.status === 429 ? '결제 시도가 많습니다. 잠시 후 다시 시작해 주세요' :
+          error.status === 404 ? '이 주문은 PG 모의 결제를 사용할 수 없습니다' :
+          error.status === 409 && reason === 'Reservation cancelled' ? '재고 예약이 취소되어 결제할 수 없습니다. 장바구니를 다시 확인해 주세요' : '주문·결제 상태가 변경됐습니다. 본인 주문을 다시 확인해 주세요');
       } finally { busy = false; }
     },
     /** Returns undefined when the customer has moved on while the server was answering. */

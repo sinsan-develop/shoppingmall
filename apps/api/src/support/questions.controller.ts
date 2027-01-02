@@ -7,7 +7,7 @@ import { readToken, requireOrigin } from '../auth/controller.js';
 import { AuthRepository } from '../auth/repository.js';
 import { DatabaseService } from '../db/service.js';
 import { createQuestion, getAdminQuestion, getCustomerQuestion, getSellerQuestion,
-  listAdminQuestions, listCustomerQuestions, listPublicQuestionAnswers, listSellerQuestions,
+  hideQuestion, listAdminQuestions, listCustomerQuestions, listPublicQuestionAnswers, listSellerQuestions,
   parseQuestionPageQuery, publishQuestionMessage, replyToQuestion } from './questions.js';
 
 type RequestHeaders = { headers: { cookie?: string; origin?: string; 'idempotency-key'?: string } };
@@ -38,13 +38,15 @@ function parseBody(value: unknown, keys: string[]) {
   return body as Record<string, string>;
 }
 
-async function handle<T>(operation: () => Promise<T>): Promise<T> {
+export async function handle<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
   catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'Invalid support request') throw new BadRequestException({ status: 'invalid_support' });
     if (message === 'Support unavailable') throw new NotFoundException();
     if (message === 'Support conflict') throw new ConflictException({ status: 'support_conflict' });
+    if (message === 'Support question hidden')
+      throw new ConflictException({ status: 'support_conflict', reason: 'Question hidden' });
     if (error && typeof error === 'object' && 'code' in error &&
       ['42P01','42703'].includes(String(error.code)))
       throw new ServiceUnavailableException({ status: 'unavailable', dependency: 'database' });
@@ -152,6 +154,18 @@ export class AdminSupportQuestionController {
     await handle(() => publishQuestionMessage(pool, { questionId,
       messageId: input.messageId, adminAccountId: actor.accountId }));
     return { status: 'published' };
+  }
+
+  @Post(':questionId/hide')
+  @HttpCode(200)
+  async hide(@Req() request: RequestHeaders, @Param('questionId') questionId: string,
+    @Body() body: unknown) {
+    requireOrigin(request);
+    const { pool, actor } = await context(this.database, request, 'admin');
+    const input = parseBody(body, ['reason']);
+    await handle(() => hideQuestion(pool, { questionId,
+      adminAccountId: actor.accountId, reason: input.reason }));
+    return { status: 'hidden' };
   }
 }
 

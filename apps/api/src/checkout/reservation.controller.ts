@@ -18,7 +18,8 @@ function translate(error: unknown): never {
       throw new BadRequestException();
     }
     if (['Active reservation exists', 'Unavailable cart selection', 'Insufficient stock',
-      'Reservation unavailable', 'Reserved product changed'].includes(error.message)) {
+      'Reservation unavailable', 'Reserved product changed', 'Pending order exists',
+      'Reservation already ended'].includes(error.message)) {
       throw new ConflictException({ status: 'reservation_conflict', reason: error.message });
     }
   }

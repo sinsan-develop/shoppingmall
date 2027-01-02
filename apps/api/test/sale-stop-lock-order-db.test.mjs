@@ -5,6 +5,7 @@ import { ProductSaleStops } from '../src/catalog/product-sale-stops.ts';
 import { CheckoutReservations } from '../src/checkout/reservation-service.ts';
 import { InventoryService } from '../src/inventory/service.ts';
 import { submitPendingOrder } from '../src/orders/service.ts';
+import { startPaymentAttempt } from '../src/payments/service.ts';
 import { addAddress, cleanups, outcomes, overlap, withCatalog } from '../test-support/lock-order.mjs';
 
 const stopHoldsProduct = 'SELECT id FROM products WHERE id=$1 FOR UPDATE';
@@ -67,9 +68,24 @@ test('an operator cancelling a reservation during a sale-stop approval sees it a
     (pausing) => new ProductSaleStops(pausing).approve(admin, requestId),
     // 판매중지는 자기 관리자 계정도 잠그므로 다른 계정으로 취소한다(역할 검사는 컨트롤러가 한다)
     () => new CheckoutReservations(pool).cancel(seller.accountId, reservationId, '운영 취소'));
-  assert.deepEqual(outcomes(results), ['ok', 'ok']);
-  assert.equal(results[1].value.status, 'CANCELLED');
-  assert.match(results[1].value.endReason, /^판매중지 승인/);
+  assert.deepEqual(outcomes(results), ['ok', 'Reservation already ended']);
+  const ended = (await pool.query('SELECT status,end_reason FROM checkout_reservations WHERE id=$1', [reservationId])).rows[0];
+  assert.equal(ended.status, 'CANCELLED');
+  assert.match(ended.end_reason, /^판매중지 승인/);
+}));
+
+test('a pending order whose reservation a sale stop cancelled cannot start a payment', {
+  skip: !process.env.DATABASE_URL,
+}, () => withCatalog(async ({ pool, buyerId, admin, requestId, reserve }) => {
+  const order = await submitPendingOrder(pool, buyerId, { reservationId: await reserve(),
+    addressId: await addAddress(pool, buyerId), selections: {}, expectedPayableWon: 26000, idempotencyKey: randomUUID() });
+  await new ProductSaleStops(pool).approve(admin, requestId);
+  await assert.rejects(startPaymentAttempt(pool, buyerId, order.id, randomUUID(), 'approve',
+    { APP_ENV: 'development', PAYMENT_MODE: 'mock' }), /Reservation cancelled/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM payment_attempts WHERE checkout_order_id=$1',
+    [order.id])).rows[0].n, 0);
+  assert.equal((await pool.query('SELECT status FROM checkout_orders WHERE id=$1', [order.id])).rows[0].status,
+    'PENDING_PAYMENT');
 }));
 
 // 미결제 주문 만료 작업도 같은 순서로 잠가야 운영자 취소와 맞물리지 않는다

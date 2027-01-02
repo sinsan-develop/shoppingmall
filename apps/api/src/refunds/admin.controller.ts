@@ -156,4 +156,21 @@ export class AdminRefundController {
     }
     return view;
   }
+
+  @Post(':caseId/resume')
+  @HttpCode(200)
+  async resume(@Req() request: RequestHeaders, @Param('caseId') caseId: string) {
+    requireOrigin(request);
+    const { pool, accountId } = await this.context(request);
+    if (!uuid.test(caseId)) throw new BadRequestException({ status: 'invalid_refund' });
+    this.requireLocalMock(request);
+    const view = await this.handle(() => getAdminRefundCase(pool, accountId, caseId));
+    if (!view) throw new NotFoundException();
+    if (view.status !== 'PROCESSING' || view.postShipmentClaimId)
+      throw new ConflictException({ status: 'refund_conflict' });
+    await this.handle(() => this.executeMock(pool, caseId));
+    const finished = await this.handle(() => getAdminRefundCase(pool, accountId, caseId));
+    if (!finished) throw new NotFoundException();
+    return finished;
+  }
 }

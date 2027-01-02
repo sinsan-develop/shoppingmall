@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import AdminProposalsPage, { AdminProposalView, AdminStockView, AdminSaleStopView } from '../app/account/admin/proposals/page.tsx';
+import { approvalFailure, cancelFailure } from '../app/account/admin/proposals/failure-text.ts';
 
 test('operator can decide each seller stop request with a required rejection reason', () => {
   const html = renderToStaticMarkup(createElement(AdminSaleStopView, {
@@ -91,4 +92,29 @@ test('a review decision carries the shown request time and a resubmission starts
       proposedAt: '2026-09-27', description: '가상 상품', originLabel: '전국', shippingMode: 'seller_direct',
       options: [], thumbnailCount: 0, detailImageCount: 0 }], busy: false, onReject: () => {} }));
   assert.match(html, /반려 사유는 판매자에게 보입니다/);
+});
+
+test('상품을 승인하지 못하면 아는 까닭은 우리말로 알리고 모르면 기존 안내를 쓴다', () => {
+  assert.match(approvalFailure(409, 'Removed option has stock'), /재고가 남은 옵션을 뺀/);
+  assert.match(approvalFailure(409, 'Active product reservation'), /예약/);
+  assert.match(approvalFailure(409, 'Image file missing'), /사진 파일/);
+  assert.match(approvalFailure(503), /사진 검사 서비스를 사용할 수 없어 공개하지 않았습니다/);
+  for (const reason of [undefined, 'Something new'])
+    assert.equal(approvalFailure(409, reason), '상품을 승인하지 못했습니다. 사진·옵션과 요청 상태를 확인해 주세요');
+});
+
+test('예약을 취소하지 못하면 결제 대기 주문과 이미 끝난 예약을 구분해 알린다', () => {
+  assert.match(cancelFailure(409, 'Pending order exists'), /결제를 기다리는 주문/);
+  assert.match(cancelFailure(409, 'Reservation already ended'), /이미 끝난 예약/);
+  assert.match(cancelFailure(409, 'Reservation already ended'), /저장되지 않았습니다/);
+  assert.match(cancelFailure(404), /예약 번호를 찾지 못했습니다/);
+  for (const reason of [undefined, 'Something new'])
+    assert.equal(cancelFailure(409, reason), '예약을 취소하지 못했습니다. 만료 여부와 사유를 확인해 주세요');
+});
+
+test('승인이 어떤 까닭으로 실패해도 목록을 새로 읽은 뒤 안내한다', () => {
+  const source = readFileSync(new URL('../app/account/admin/proposals/page.tsx', import.meta.url), 'utf8');
+  const approve = source.slice(source.indexOf('async function approveProduct'), source.indexOf('async function approveStock'));
+  assert.match(approve, /if \(!response\.ok\) \{\s+await load\(\);\s+setMessage\(failure\(\)\);/);
+  assert.match(approve, /approvalFailure\(response\.status, reason\)/);
 });

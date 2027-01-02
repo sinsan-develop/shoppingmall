@@ -54,6 +54,7 @@ export function createPgMockFlow({ api, ...config }: { randomBytes: () => Uint8A
     if (error.status === 429) { draft = undefined; return new PgMockNotice('결제 시도가 많습니다. 잠시 후 다시 시작해 주세요'); }
     if (error.code === 'unavailable') return new PgMockNotice('결제창을 열지 못했습니다. 같은 버튼으로 다시 확인해 주세요');
     draft = undefined;
+    if (error.detail?.reason === 'Reservation cancelled') return error;
     return error.code === 'not_found' ? new PgMockNotice('이 주문은 PG 모의 결제를 사용할 수 없습니다') :
       error.code === 'conflict' ? new PgMockNotice('주문·결제 상태가 변경됐습니다. 주문 상태를 재조회해 주세요') : error;
   }

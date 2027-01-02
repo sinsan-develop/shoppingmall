@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { resolvePaymentMode, type LocalOutcome, type VerifiedPayment } from './adapter.js';
 import { MockPaymentAdapter, NoChargePaymentAdapter } from './mock-adapter.js';
 import { findAttemptByKey, findAttemptForUpdate, findEventByProviderKey, insertEventConflict,
-  findOwnedAttempt, insertAttempt, type PaymentAttemptView, type PaymentEventView } from './repository.js';
+  findOwnedAttempt, insertAttempt, reservationCancelled, type PaymentAttemptView, type PaymentEventView } from './repository.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -43,6 +43,7 @@ export async function startPaymentAttemptWithDisposition(pool: Pool, accountId: 
       return { view: { id: prior.id, status: prior.status, amountWon: prior.requestedWon }, created: false };
     }
     if (order.status !== 'PENDING_PAYMENT' || !order.current) throw new Error('Payment unavailable');
+    if (await reservationCancelled(client, orderId)) throw new Error('Reservation cancelled');
     const adapter = order.payableWon === 0 ? new NoChargePaymentAdapter() : new MockPaymentAdapter();
     if (order.payableWon === 0 && testOutcome !== 'approve') throw new Error('Invalid payment request');
     const { providerOrderId } = adapter.start(orderId, order.payableWon);

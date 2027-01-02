@@ -1,7 +1,10 @@
+import { refusalText } from './korean';
+
 export type ApiErrorCode = 'unauthorized' | 'forbidden' | 'conflict' | 'not_found' | 'invalid' | 'unavailable' | 'offline';
 export class CustomerApiError extends Error {
   constructor(public readonly code: ApiErrorCode, message?: string, public readonly status?: number,
-    public readonly detail?: { status?: string; expiresAt?: string; attemptId?: string }) {
+    public readonly detail?: { status?: string; expiresAt?: string; attemptId?: string;
+      reason?: string; shipmentKey?: string | null; minimumWon?: number }) {
     super(message ?? { unauthorized: '로그인이 만료되었습니다. 다시 로그인해 주세요.', forbidden: '구매자 권한이 필요합니다.',
       conflict: '가격·재고·처리 상태가 변경되었습니다. 다시 조회해 주세요.', not_found: '대상을 찾을 수 없거나 이 환경에서 사용할 수 없습니다.',
       invalid: '입력값을 확인해 주세요.', unavailable: '서버 기능을 사용할 수 없습니다.',
@@ -24,7 +27,8 @@ export type CartItem = { optionId: string; productId: string; title: string; opt
   unitPriceWon: number | null; availability: 'available' | 'unavailable' };
 export type Quote = { totalWon: number; goodsWon: number; shippingWon: number;
   shipments: { key: string; shippingMode: string; goodsWon: number; shippingWon: number; totalWon: number }[] };
-export type Reservation = { id: string; status: string; expiresAt: string; quote?: Quote };
+export type Reservation = { id: string; status: string; expiresAt: string; quote?: Quote;
+  pendingOrderId?: string | null };
 export type AddressInput = { label: string; recipientName: string; phone: string; postalCode: string;
   line1: string; line2: string; isDefault: boolean };
 export type Address = AddressInput & { id: string };
@@ -49,7 +53,7 @@ export type RefundInput = { shipmentOrderId: string; lines: { optionId: string; 
   reasonCode: 'customer_request' | 'other'; reason: string };
 export type RefundCase = { id: string; checkoutOrderId: string; shipmentOrderId: string; reasonCode: string; reason: string;
   status: 'REQUESTED' | 'APPROVED' | 'PROCESSING' | 'REFUNDED' | 'REJECTED' | 'REVIEW_REQUIRED';
-  totalRefundWon: number; amountFinal: boolean; estimateAvailable: boolean;
+  decisionReason?: string | null; totalRefundWon: number; amountFinal: boolean; estimateAvailable: boolean;
   lines: { optionId: string; productName: string; optionName: string; quantity: number }[];
   history: { fromStatus: string | null; toStatus: string; createdAt: string }[] };
 export type Confirmation = { id: string; reviewId: string | null; reviewStatus: string | null };
@@ -109,7 +113,8 @@ export class CustomerApi {
       if (response.status === 401 && notifySessionExpired) { this.keys.clear(); this.uploadKeys.clear(); this.onSessionExpired?.(); }
       const code = ({ 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 409: 'conflict',
         400: 'invalid' } as Record<number, ApiErrorCode>)[response.status] ?? 'unavailable';
-      throw new CustomerApiError(code, undefined, response.status, await response.json().catch(() => undefined) ?? undefined);
+      const detail: CustomerApiError['detail'] = await response.json().catch(() => undefined) ?? undefined;
+      throw new CustomerApiError(code, code === 'conflict' ? refusalText(detail?.reason) : undefined, response.status, detail);
     }
     try { return await response.json() as T; } catch { throw new CustomerApiError('unavailable'); }
   }
@@ -131,8 +136,12 @@ export class CustomerApi {
     return this.request<ProductSummary[]>(`/catalog/products?${params}`);
   }
   product(id: string) { return this.request<Product>(`/catalog/products/${encodeURIComponent(id)}`); }
-  login(email: string, password: string) {
-    return this.request<{ status: string }>('/auth/login', 'POST', { email, password, role: 'customer' });
+  async login(email: string, password: string) {
+    try { return await this.request<{ status: string }>('/auth/login', 'POST', { email, password, role: 'customer' }, undefined, undefined, false); }
+    catch (error) {
+      if (!(error instanceof CustomerApiError) || error.code !== 'unauthorized') throw error;
+      throw new CustomerApiError('unauthorized', '이메일과 비밀번호를 확인해 주세요.', error.status, error.detail);
+    }
   }
   startKakaoMock(input:{client:'android';state:string;challenge:string;method:'S256'}) {
     return this.request<{transactionId:string;authorizeUrl:string;expiresAt:string;mockOnly:true}>(

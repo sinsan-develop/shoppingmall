@@ -8,10 +8,12 @@ type Request = { id: string; status: string; policy: ShippingPolicy; requestedAt
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 
-export function SellerShippingView({ policy, requests, busy, onRequest }: {
-  policy: ShippingPolicy; requests: Request[]; busy: boolean; onRequest: (policy: ShippingPolicy) => void;
+export function SellerShippingView({ policy, sellerBlockedPostalRanges = [], requests, busy, message = '', onRequest }: {
+  policy: ShippingPolicy; sellerBlockedPostalRanges?: ShippingPolicy['blockedPostalRanges'];
+  requests: Request[]; busy: boolean; message?: string; onRequest: (policy: ShippingPolicy) => void;
 }) {
   const [inputError, setInputError] = useState('');
+  const requestPolicy = { ...policy, blockedPostalRanges: sellerBlockedPostalRanges };
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setInputError('');
@@ -28,10 +30,10 @@ export function SellerShippingView({ policy, requests, busy, onRequest }: {
       <h2>배송 정책 변경 요청</h2>
       <p>제출한 변경은 운영자 승인 전까지 고객 화면과 주문 금액에 반영되지 않습니다</p>
       <form className="account-form" onSubmit={submit}>
-        <ShippingFields key={JSON.stringify(policy)} policy={policy} prefix="seller-shipping" />
+        <ShippingFields key={JSON.stringify(requestPolicy)} policy={requestPolicy} prefix="seller-shipping" />
         <button type="submit" className="primary-button" disabled={busy}>변경 요청 보내기</button>
       </form>
-      {inputError ? <p role="alert">{inputError}</p> : null}
+      {inputError ? <p role="alert">{inputError}</p> : message ? <p role="status">{message}</p> : null}
     </section>
     <section className="account-card profile-card">
       <h2>요청 이력</h2>
@@ -49,6 +51,7 @@ export function SellerShippingView({ policy, requests, busy, onRequest }: {
 export default function SellerShippingPage() {
   const [state, setState] = useState<'loading' | 'ready' | 'unauthorized' | 'unavailable'>('loading');
   const [policy, setPolicy] = useState<ShippingPolicy>();
+  const [sellerRanges, setSellerRanges] = useState<ShippingPolicy['blockedPostalRanges']>([]);
   const [requests, setRequests] = useState<Request[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -60,7 +63,9 @@ export default function SellerShippingPage() {
       fetch(`${apiOrigin}/shipping/seller/requests`, { credentials: 'include', signal }),
     ]);
     if (!current.ok || !history.ok) throw new Error('Shipping policy unavailable');
-    setPolicy((await current.json() as { policy: ShippingPolicy }).policy);
+    const effective = await current.json() as { policy: ShippingPolicy;
+      sellerBlockedPostalRanges: ShippingPolicy['blockedPostalRanges'] };
+    setPolicy(effective.policy); setSellerRanges(effective.sellerBlockedPostalRanges);
     setRequests(await history.json() as Request[]);
   }
 
@@ -102,7 +107,7 @@ export default function SellerShippingPage() {
     {state === 'loading' ? <p role="status">판매자 권한 확인 중</p> : null}
     {state === 'unauthorized' ? <p role="alert">판매자 로그인 후 이용할 수 있습니다</p> : null}
     {state === 'unavailable' ? <p role="alert">배송 정책을 불러올 수 없습니다</p> : null}
-    {state === 'ready' && policy ? <><SellerShippingView policy={policy} requests={requests} busy={busy}
-      onRequest={requestChange} />{message ? <p role="status">{message}</p> : null}</> : null}
+    {state === 'ready' && policy ? <SellerShippingView policy={policy} sellerBlockedPostalRanges={sellerRanges}
+      requests={requests} busy={busy} message={message} onRequest={requestChange} /> : null}
   </main>;
 }

@@ -8,6 +8,7 @@ import { ProductCartControls } from './cart-controls';
 import { ProductQuestions } from './questions';
 import { PublicCustomerReviews } from './customer-reviews';
 import { productLoadFailureMessage } from '../product-load-error';
+import { mockPaymentEnabled } from '../../../components/PgMockPayment';
 
 type Option = { id: string; name: string; priceWon: number; sellableQuantity: number };
 type ProductImage = { id: string; purpose: 'thumbnail' | 'detail'; displayOrder: number };
@@ -53,7 +54,8 @@ export function ProductDetailView({ product, loading = false, error }: ViewProps
                 stopped={product.saleStopped} />)}
             </div>
             <EngagementControls key={product.productId} product={product} />
-            <p className="section-note">장바구니는 현재 가격·재고로 다시 확인합니다. 주문·결제는 준비 중입니다.</p>
+            <p className="section-note">장바구니는 현재 가격·재고로 다시 확인합니다. {mockPaymentEnabled ?
+              '장바구니에서 주문할 수 있습니다. 지금은 모의 결제만 되며 실제 청구는 없습니다.' : '주문·결제는 준비 중입니다.'}</p>
           </div>
         </div>
         <section className="detail-description" aria-label="상품 설명"><h2>상품 설명</h2><p>{product.description}</p></section>

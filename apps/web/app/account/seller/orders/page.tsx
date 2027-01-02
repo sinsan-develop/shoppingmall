@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  appendUniqueFulfillments, createFulfillmentRequestCoordinator, fulfillmentFailureMessage,
-  fulfillmentSaveDisposition, shouldReleaseFulfillmentKey,
+  appendUniqueFulfillments, carrierLabel, createFulfillmentRequestCoordinator,
+  fulfillmentConflictMessage, fulfillmentFailureMessage, fulfillmentSaveDisposition,
+  shouldReleaseFulfillmentKey,
 } from '../../fulfillment-ui';
 import { newId } from '../../../../lib/new-id';
 
@@ -134,7 +135,7 @@ export function SellerFulfillmentView({ items, selected, statusFilter, busy, err
         <p>{selected.address.postalCode} {selected.address.line1} {selected.address.line2}</p>
         <p>결제금액 {won(selected.amounts.payableWon)}</p>
         {selected.status === 'SHIPPED' ? <>
-          <p>택배사 {selected.carrierCode}{selected.carrierName ? ` · ${selected.carrierName}` : ''}</p>
+          <p>택배사 {carrierLabel(selected.carrierCode)}{selected.carrierName ? ` · ${selected.carrierName}` : ''}</p>
           <p>운송장 {selected.trackingNumber}</p>
         </> : null}
         <ul className="fulfillment-lines">{selected.lines.map((line, index) => <li
@@ -263,7 +264,7 @@ export default function SellerFulfillmentPage() {
         if (!requests.current!.isLatest('mutation', request)) return;
         if (shouldReleaseFulfillmentKey(disposition, reloaded)) keys.current.delete(identity);
         if (!reloaded) throw new Error('Authoritative reload unavailable');
-        setMessage(response.status === 409 ? '다른 처리로 상태가 변경되어 최신 정보를 다시 불러왔습니다'
+        setMessage(response.status === 409 ? await fulfillmentConflictMessage(response)
           : '출고 상태를 저장하고 최신 정보를 반영했습니다');
         return;
       }

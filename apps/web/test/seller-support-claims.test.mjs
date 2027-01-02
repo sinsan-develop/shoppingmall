@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SellerClaimsView } from '../app/account/seller/support/claims.tsx';
+import { claimReplyConflictMessage, SellerClaimsView } from '../app/account/seller/support/claims.tsx';
 
 const claim = { id: 'claim-1',productId: 'product-a',shipmentOrderId: 'shipment-1',
   kind: 'RETURN',reasonCode: 'damaged',status: 'REQUESTED',
@@ -27,4 +27,17 @@ test('seller claim reply is scoped, repeatable, and evidence stays on private ro
   assert.match(source,/seller\/support\/claims/);
   assert.match(source,/idempotency-key/);
   assert.match(source,/credentials: 'include'/);
+  assert.match(source,/<form key=\{selected\.id\}/,'the reply box must not follow another claim');
+  assert.match(source,/if \(body && await onReply\(body\)\) form\.reset\(\)/);
+});
+
+test('seller claims name the product and option, and a late reply says the claim is decided', () => {
+  const named = { ...claim,productName: '햇사과',optionName: '5kg' };
+  const html = renderToStaticMarkup(createElement(SellerClaimsView, {
+    items: [named],selected: named,busy: false,message: '',nextCursor: null,
+    onMore: () => {},onSelect: () => {},onReply: () => {},
+  }));
+  assert.equal(html.match(/햇사과 · 5kg/g).length,2);
+  assert.match(claimReplyConflictMessage('Claim already decided'),/이미 결정된 클레임/);
+  assert.match(claimReplyConflictMessage(undefined),/충돌했습니다/);
 });

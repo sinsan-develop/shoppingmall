@@ -1,4 +1,12 @@
-import type { Pool, PoolClient } from 'pg';
+import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
+
+// Sellers may see their own draft titles; do not select this for customers.
+const sellerProductName = `(SELECT r.title FROM product_revisions r
+      LEFT JOIN product_publications pub ON pub.revision_id=r.id
+      WHERE r.product_id=q.product_id
+      ORDER BY (pub.revision_id IS NOT NULL) DESC,(r.status='approved') DESC,r.version DESC
+      LIMIT 1) AS "productName"`;
 
 type Db = Pool | PoolClient;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -43,10 +51,11 @@ async function loadQuestion(db: Db, questionId: string, actorId: string,
   if (!uuid.test(questionId) || (scope !== 'admin' && !uuid.test(actorId)))
     throw new Error('Invalid support request');
   const question = (await db.query<{ id: string; productId: string; sellerId: string;
-    customerAccountId: string; body: string; status: string }>(`SELECT id,
+    productName?: string; customerAccountId: string; body: string; status: string }>(`SELECT id,
       product_id AS "productId",seller_id AS "sellerId",
-      customer_account_id AS "customerAccountId",body,status
-      FROM support_questions WHERE id=$1 ${scope === 'admin' ? '' : `AND ${scope}=$2`}`,
+      customer_account_id AS "customerAccountId",body,status${
+      scope === 'seller_id' ? `,${sellerProductName}` : ''}
+      FROM support_questions q WHERE id=$1 ${scope === 'admin' ? '' : `AND ${scope}=$2`}`,
   scope === 'admin' ? [questionId] : [questionId, actorId])).rows[0];
   if (!question) return undefined;
   const messages = (await db.query<{ id: string; body: string; authorRole: string;
@@ -77,7 +86,7 @@ export function getAdminQuestion(db: Db, questionId: string) {
 
 type QuestionCursor = { createdAt: string; id: string };
 type QuestionPage = { limit: number; cursor?: QuestionCursor; status?: string };
-type QuestionSummary = { id: string; productId: string; body: string;
+type QuestionSummary = { id: string; productId: string; productName?: string; body: string;
   status: string; createdAt: Date };
 
 export function parseQuestionPageQuery(query: Record<string, unknown>, admin = false): QuestionPage {
@@ -120,7 +129,7 @@ async function listQuestions(db: Db, scope: 'customer' | 'seller' | 'admin',
   const limitIndex = ids.length + 4;
   const result = await db.query<QuestionSummary & { cursorTime: string }>(`
     SELECT q.id,q.product_id AS "productId",q.body,q.status,
-      q.created_at AS "createdAt",
+      q.created_at AS "createdAt",${scope === 'seller' ? `${sellerProductName},` : ''}
       to_char(q.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
     FROM support_questions q WHERE ${where}
       AND ($${timeIndex}::timestamptz IS NULL OR
@@ -131,8 +140,8 @@ async function listQuestions(db: Db, scope: 'customer' | 'seller' | 'admin',
     page.status ?? null, page.limit + 1]);
   const rows = result.rows.slice(0, page.limit);
   const last = rows.at(-1);
-  return { items: rows.map(({ id, productId, body, status, createdAt }) =>
-    ({ id, productId, body, status, createdAt })),
+  return { items: rows.map(({ id, productId, productName, body, status, createdAt }) =>
+    ({ id, productId, ...(scope === 'seller' ? { productName } : {}), body, status, createdAt })),
     nextCursor: result.rows.length > page.limit && last ? Buffer.from(JSON.stringify({
       createdAt: last.cursorTime, id: last.id,
     })).toString('base64url') : null };
@@ -151,6 +160,12 @@ export function listAdminQuestions(db: Db, page: QuestionPage) {
   return listQuestions(db, 'admin', [], page);
 }
 
+async function requireNotHidden(db: Db, questionId: string) {
+  const question = (await db.query<{ status: string }>(
+    'SELECT status FROM support_questions WHERE id=$1', [questionId])).rows[0];
+  if (question?.status === 'HIDDEN') throw new Error('Support question hidden');
+}
+
 export async function replyToQuestion(db: Db, input: { questionId: string;
   sellerId: string; actorAccountId: string; body: string; idempotencyKey: string }) {
   if (![input.questionId, input.sellerId, input.actorAccountId, input.idempotencyKey]
@@ -160,16 +175,19 @@ export async function replyToQuestion(db: Db, input: { questionId: string;
   const allowed = await db.query(`SELECT 1 FROM support_questions q
     JOIN account_roles r ON r.seller_id=q.seller_id AND r.role='seller'
       AND r.account_id=$3
-    WHERE q.id=$1 AND q.seller_id=$2 AND q.status<>'HIDDEN'`,
+    WHERE q.id=$1 AND q.seller_id=$2`,
   [input.questionId, input.sellerId, input.actorAccountId]);
   if (!allowed.rowCount) throw new Error('Support unavailable');
-  const message = (await db.query<{ id: string }>(`WITH message AS (
-      INSERT INTO support_question_messages
-        (question_id,author_account_id,author_role,body,idempotency_key)
-      SELECT q.id,$3,'seller',$4,$5 FROM support_questions q
+  const message = (await db.query<{ id: string }>(`WITH question AS (
+      SELECT q.id FROM support_questions q
       WHERE q.id=$1 AND q.seller_id=$2 AND q.status<>'HIDDEN'
         AND EXISTS (SELECT 1 FROM account_roles r WHERE r.account_id=$3
           AND r.role='seller' AND r.seller_id=q.seller_id)
+      FOR NO KEY UPDATE OF q
+    ), message AS (
+      INSERT INTO support_question_messages
+        (question_id,author_account_id,author_role,body,idempotency_key)
+      SELECT question.id,$3,'seller',$4,$5 FROM question
       ON CONFLICT (author_account_id,idempotency_key) DO NOTHING
       RETURNING id,question_id
     ), event AS (
@@ -183,7 +201,10 @@ export async function replyToQuestion(db: Db, input: { questionId: string;
     SELECT id,question_id AS "questionId",body FROM support_question_messages
     WHERE author_account_id=$1 AND idempotency_key=$2`,
   [input.actorAccountId, input.idempotencyKey])).rows[0];
-  if (!existing) throw new Error('Support unavailable');
+  if (!existing) {
+    await requireNotHidden(db, input.questionId);
+    throw new Error('Support unavailable');
+  }
   if (existing.questionId !== input.questionId || existing.body !== body)
     throw new Error('Support conflict');
   return { id: existing.id };
@@ -219,7 +240,54 @@ export async function publishQuestionMessage(db: Db, input: { questionId: string
       JOIN support_question_messages candidate ON candidate.id=e.message_id
       WHERE candidate.question_id=q.id AND e.action IN ('PUBLISHED','HIDDEN')
       ORDER BY e.event_seq DESC LIMIT 1),false)`, [input.questionId, input.messageId]);
-  if (!alreadyPublished.rowCount) throw new Error('Support unavailable');
+  if (!alreadyPublished.rowCount) {
+    await requireNotHidden(db, input.questionId);
+    throw new Error('Support unavailable');
+  }
+}
+
+export async function hideQuestion(db: Db, input: { questionId: string;
+  adminAccountId: string; reason: string }) {
+  if (![input.questionId, input.adminAccountId].every((id) => uuid.test(id)) ||
+      typeof input.reason !== 'string' || !input.reason.trim() || input.reason.trim().length > 500)
+    throw new Error('Invalid support request');
+  const reason = input.reason.trim();
+  const ownsTransaction = db instanceof Pool;
+  const client = ownsTransaction ? await db.connect() : db as PoolClient;
+  try {
+    if (ownsTransaction) await client.query('BEGIN');
+    const question = (await client.query<{ status: string }>(
+      'SELECT status FROM support_questions WHERE id=$1 FOR NO KEY UPDATE', [input.questionId])).rows[0];
+    if (!question) throw new Error('Support unavailable');
+    if (question.status === 'HIDDEN') {
+      const prior = (await client.query<{ actorId: string; reason: string }>(`
+        SELECT actor_account_id AS "actorId",details->>'reason' AS reason FROM audit_events
+        WHERE action='support.question_hidden' AND target_type='support_question' AND target_id=$1
+        ORDER BY occurred_at DESC LIMIT 1`, [input.questionId])).rows[0];
+      if (prior?.actorId !== input.adminAccountId || prior.reason !== reason)
+        throw new Error('Support question hidden');
+    } else {
+      await client.query("UPDATE support_questions SET status='HIDDEN' WHERE id=$1", [input.questionId]);
+      // Close the answer that is public now; otherwise note it on the latest message.
+      const message = (await client.query<{ id: string }>(`SELECT m.id
+        FROM support_question_messages m
+        LEFT JOIN support_question_message_events e ON e.message_id=m.id AND e.action='PUBLISHED'
+        WHERE m.question_id=$1
+        ORDER BY e.event_seq DESC NULLS LAST,m.message_seq DESC LIMIT 1`, [input.questionId])).rows[0];
+      if (message) await client.query(`INSERT INTO support_question_message_events
+        (message_id,action,actor_account_id,actor_role,reason)
+        VALUES ($1,'HIDDEN',$2,'admin',$3)`, [message.id, input.adminAccountId, reason]);
+      // Message events need a message, so the audit record is what keeps an unanswered question's reason.
+      await client.query(`INSERT INTO audit_events
+        (actor_account_id,active_role,action,target_type,target_id,details)
+        VALUES ($1,'admin','support.question_hidden','support_question',$2,$3::jsonb)`,
+      [input.adminAccountId, input.questionId, JSON.stringify({ reason })]);
+    }
+    if (ownsTransaction) await client.query('COMMIT');
+  } catch (error) {
+    if (ownsTransaction) await client.query('ROLLBACK');
+    throw error;
+  } finally { if (ownsTransaction) client.release(); }
 }
 
 export async function listPublicQuestionAnswers(db: Db, productId: string) {

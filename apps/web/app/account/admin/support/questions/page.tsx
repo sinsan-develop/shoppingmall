@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 type Summary = { id: string; productId: string; body: string; status: string;
   createdAt: string };
@@ -11,12 +11,17 @@ const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 
 export function AdminSupportQuestionsView({ items,selected,busy,message,statusFilter,nextCursor,
-  onFilter,onMore,onSelect,onPublish }: {
+  onFilter,onMore,onSelect,onPublish,onHide }: {
   items: Summary[]; selected?: Detail; busy: boolean; message: string;
   statusFilter: string; nextCursor: string | null;
   onFilter: (status: string) => void; onMore: () => void; onSelect: (id: string) => void;
-  onPublish: (messageId: string) => void;
+  onPublish: (messageId: string) => void; onHide: (reason: string) => void;
 }) {
+  function hide(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
+    if (reason) onHide(reason);
+  }
   return <div className="catalog-admin-grid">
     <section className="account-card profile-card" aria-labelledby="admin-question-list-title">
       <h2 id="admin-question-list-title">문의 공개 승인</h2>
@@ -53,6 +58,13 @@ export function AdminSupportQuestionsView({ items,selected,busy,message,statusFi
             <button type="button" className="primary-button" disabled={busy}
               onClick={() => onPublish(item.id)}>이 답변 공개</button> : null}
         </li>)}</ol>
+        {selected.status !== 'HIDDEN' ? <form key={selected.id} className="account-form" onSubmit={hide}>
+          <label htmlFor="admin-question-hide-reason">숨김 사유</label>
+          <textarea id="admin-question-hide-reason" name="reason" rows={3}
+            maxLength={500} required />
+          <p>숨기면 질문과 공개된 답변이 상품 Q&amp;A에서 내려가고 다시 공개할 수 없습니다. 질문한 고객은 자기 문의를 계속 볼 수 있습니다.</p>
+          <button type="submit" className="secondary-button" disabled={busy}>사유 기록 후 숨김</button>
+        </form> : null}
       </>}
     </section>
   </div>;
@@ -148,11 +160,33 @@ export default function AdminSupportQuestionsPage() {
         setState('unauthorized'); return;
       }
       if (response.status === 404) { setMessage('승인 대상 답변을 찾을 수 없습니다'); return; }
+      if (response.status === 409) { setMessage('이미 숨긴 문의라 공개할 수 없습니다'); return; }
       if (!response.ok) { setMessage('공개 결과를 확인하지 못했습니다. 같은 답변을 다시 확인해 주세요'); return; }
       try { await Promise.all([loadDetail(selected.id),loadList(statusFilter)]); }
       catch { setMessage('공개는 처리됐지만 목록을 새로고침하지 못했습니다'); return; }
       setMessage('선택한 답변과 질문을 상품 Q&A에 공개했습니다');
     } catch { setMessage('공개 결과를 확인하지 못했습니다. 같은 답변을 다시 확인해 주세요'); }
+    finally { setBusy(false); }
+  }
+
+  async function hide(reason: string) {
+    if (!apiOrigin || !selected || busy) return;
+    setBusy(true); setMessage('');
+    try {
+      const response = await fetch(`${apiOrigin}/admin/support/questions/${encodeURIComponent(selected.id)}/hide`, {
+        method: 'POST',credentials: 'include',headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      if (response.status === 401 || response.status === 403) {
+        setState('unauthorized'); return;
+      }
+      if (response.status === 404) { setMessage('숨길 문의를 찾을 수 없습니다'); return; }
+      if (response.status === 409) { setMessage('이미 다른 사유로 숨긴 문의입니다'); return; }
+      if (!response.ok) { setMessage('숨김 결과를 확인하지 못했습니다. 같은 사유로 다시 시도해 주세요'); return; }
+      try { await Promise.all([loadDetail(selected.id),loadList(statusFilter)]); }
+      catch { setMessage('숨김은 처리됐지만 목록을 새로고침하지 못했습니다'); return; }
+      setMessage('문의를 숨기고 상품 Q&A에서 내렸습니다');
+    } catch { setMessage('숨김 결과를 확인하지 못했습니다. 같은 사유로 다시 시도해 주세요'); }
     finally { setBusy(false); }
   }
 
@@ -164,6 +198,6 @@ export default function AdminSupportQuestionsPage() {
     {state === 'unavailable' ? <p role="alert">상품 문의에 연결할 수 없습니다</p> : null}
     {state === 'ready' ? <AdminSupportQuestionsView items={items} selected={selected}
       busy={busy} message={message} statusFilter={statusFilter} nextCursor={nextCursor}
-      onFilter={filter} onMore={more} onSelect={select} onPublish={publish} /> : null}
+      onFilter={filter} onMore={more} onSelect={select} onPublish={publish} onHide={hide} /> : null}
   </main>;
 }

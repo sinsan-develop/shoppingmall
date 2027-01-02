@@ -11,6 +11,7 @@ async function excludedTargets(db: Queryable, payload: HomePayload, previewAt?: 
   const catalog = new PublicProducts(db as Pool);
   const excluded: { kind: string; id: string; reason: string }[] = [];
   const activeEvents = new Set<string>();
+  const publishableEvents = new Set<string>();
   const instant = previewAt?.getTime();
   for (const event of payload.events) {
     const products = await catalog.getSellableByIds(event.productIds);
@@ -19,12 +20,15 @@ async function excludedTargets(db: Queryable, payload: HomePayload, previewAt?: 
       ?.images.some((image) => image.id === event.heroImageId && image.purpose === 'thumbnail')) {
       excluded.push({ kind: 'event', id: event.id, reason: 'invalid_hero_image' });
     }
-    else if (instant !== undefined && instant < Date.parse(event.startAt)) {
-      excluded.push({ kind: 'event', id: event.id, reason: 'not_started' });
-    } else if (instant !== undefined && instant >= Date.parse(event.endAt)) {
-      excluded.push({ kind: 'event', id: event.id, reason: 'ended' });
+    else {
+      publishableEvents.add(event.id);
+      if (instant !== undefined && instant < Date.parse(event.startAt)) {
+        excluded.push({ kind: 'event', id: event.id, reason: 'not_started' });
+      } else if (instant !== undefined && instant >= Date.parse(event.endAt)) {
+        excluded.push({ kind: 'event', id: event.id, reason: 'ended' });
+      }
+      else activeEvents.add(event.id);
     }
-    else activeEvents.add(event.id);
   }
   const validRecommendations = await catalog.getSellableByIds(payload.recommendations);
   const recommendationIds = new Set(validRecommendations.map((product) => product.productId));
@@ -32,17 +36,15 @@ async function excludedTargets(db: Queryable, payload: HomePayload, previewAt?: 
     if (!recommendationIds.has(productId)) excluded.push({ kind: 'recommendation', id: productId, reason: 'not_sellable' });
   }
   for (const item of payload.menu) {
-    if (instant !== undefined && !item.visible) {
-      excluded.push({ kind: 'menu', id: item.id, reason: 'hidden' });
-      continue;
-    }
+    const hidden = instant !== undefined && !item.visible;
     const link = item.target;
     let valid = true;
-    if (link.type === 'event') valid = activeEvents.has(link.id);
+    if (link.type === 'event') valid = (hidden ? publishableEvents : activeEvents).has(link.id);
     if (link.type === 'product') valid = (await catalog.getSellableByIds([link.id])).length > 0;
     if (link.type === 'category') valid = (await catalog.list({ categoryId: link.id })).length > 0;
     if (link.type === 'seller') valid = (await catalog.list({ sellerId: link.id })).length > 0;
-    if (!valid) excluded.push({ kind: 'menu', id: item.id,
+    if (hidden) excluded.push({ kind: 'menu', id: item.id, reason: valid ? 'hidden' : 'hidden_invalid_target' });
+    else if (!valid) excluded.push({ kind: 'menu', id: item.id,
       reason: instant !== undefined && link.type === 'event' ? 'inactive_event' : 'invalid_target' });
   }
   return excluded;
@@ -86,7 +88,17 @@ export class HomeRepository {
 
   async preview() {
     const draft = await this.getDraft();
-    return { payload: draft.payload, excluded: await excludedTargets(this.pool, draft.payload, new Date()) };
+    const excluded = await excludedTargets(this.pool, draft.payload, new Date());
+    const unsellable = excluded.filter((item) => item.kind === 'recommendation').map((item) => item.id);
+    if (!unsellable.length) return { payload: draft.payload, excluded };
+    const found = await this.pool.query<{ productId: string; title: string }>(
+      `SELECT DISTINCT ON (r.product_id) r.product_id AS "productId",r.title FROM product_revisions r
+       LEFT JOIN product_publications p ON p.revision_id=r.id WHERE r.product_id=ANY($1::uuid[])
+       ORDER BY r.product_id,(p.revision_id IS NULL),r.version DESC`, [unsellable],
+    );
+    const titles = new Map(found.rows.map((row) => [row.productId, row.title]));
+    return { payload: draft.payload, excluded: excluded.map((item) =>
+      item.kind === 'recommendation' && titles.has(item.id) ? { ...item, title: titles.get(item.id) } : item) };
   }
 
   async publish(actor: AccessContext, version: number) {

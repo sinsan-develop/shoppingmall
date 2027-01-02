@@ -89,6 +89,11 @@ test('only the owning seller stages private image metadata for its draft revisio
     assert.deepEqual((await drafts.listImages(seller, productId, revisionId)).map(({ id }) => id), [detail.id]);
     assert.equal((await pool.query('SELECT count(*)::int AS total FROM product_publications WHERE product_id=$1', [productId])).rows[0].total, 0);
     await assert.rejects(drafts.submit({ accountId, role: 'seller', sellerId: sellerB }, productId, revisionId), /Forbidden/);
+    const extra = await drafts.addImage(seller, productId, revisionId, 'thumbnail', png, 'image/png', store);
+    objectKeys.push(extra.objectKey);
+    await assert.rejects(drafts.submit(seller, productId, revisionId), /Exactly one primary image required/);
+    await drafts.removeImage(seller, productId, revisionId, extra.id, store);
+    objectKeys.splice(objectKeys.indexOf(extra.objectKey), 1);
     const submitted = await drafts.submit(seller, productId, revisionId);
     assert.equal(submitted.status, 'pending');
     assert.equal((await pool.query('SELECT status FROM product_revisions WHERE id=$1', [revisionId])).rows[0].status, 'pending');

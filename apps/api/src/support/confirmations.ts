@@ -35,8 +35,9 @@ export async function createPurchaseConfirmation(db: Db, input: {
       JOIN shipment_order_lines l ON l.shipment_order_id=s.id
       JOIN shipment_fulfillments f ON f.shipment_order_id=s.id
       JOIN LATERAL (SELECT id FROM shipment_fulfillment_events
-        WHERE shipment_order_id=s.id AND action='MARK_SHIPPED' AND to_status='SHIPPED'
-        ORDER BY occurred_at DESC,id DESC LIMIT 1) e ON true
+        WHERE shipment_order_id=s.id AND action IN ('MARK_SHIPPED','ADMIN_CORRECT')
+          AND to_status='SHIPPED'
+        ORDER BY (from_status<>'SHIPPED') DESC,occurred_at DESC,id DESC LIMIT 1) e ON true
       WHERE o.id=$2 AND o.account_id=$1 AND o.status='PAID'
         AND s.id=$3 AND s.status='PAID' AND l.option_id=$4 AND f.status='SHIPPED'
       ON CONFLICT DO NOTHING

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { newId } from '../../../../lib/new-id';
+import { claimEventReasonLabel } from '../../support-claim-labels';
 
 type RefundStatus = 'REQUESTED' | 'APPROVED' | 'PROCESSING' | 'REFUNDED' | 'REJECTED' | 'REVIEW_REQUIRED';
 type RefundSummary = { id: string; checkoutOrderId: string; shipmentOrderId: string;
@@ -14,6 +15,7 @@ type RefundLine = { optionId: string; productName: string; optionName: string; q
 type RefundDetail = RefundSummary & { policyCode: string; policyVersion: number;
   preShipmentEvidence: string | null; preShipmentConfirmedBy: string | null;
   preShipmentConfirmedAt: string | null; decisionBy: string | null; decisionReason: string | null;
+  postShipmentClaimId?: string | null;
   lines: RefundLine[]; history: { fromStatus: string | null; toStatus: string;
     actorRole: string; reason: string; createdAt: string }[];
   attempts: { id: string; provider: string; requestedWon: number; status: string;
@@ -23,7 +25,7 @@ type RestockMode = 'none' | 'on_hand_only';
 type ViewProps = { cases: RefundSummary[]; selected?: RefundDetail; busy: boolean; message: string;
   filters: Filters; onFilter: (filters: Filters) => void; onSelect: (id: string) => void;
   onApprove: (reason: string, lines: { optionId: string; restockMode: RestockMode }[]) => void;
-  onReject: (reason: string) => void };
+  onReject: (reason: string) => void; onResume: () => void };
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
@@ -32,8 +34,16 @@ const statusLabel: Record<RefundStatus, string> = { REQUESTED: '요청 접수', 
   APPROVED: '환불 승인', REFUNDED: '환불 완료', REJECTED: '요청 반려',
   REVIEW_REQUIRED: '운영자 확인 필요' };
 
+const historyReasonLabel: Record<string, string> = {
+  'Refund requested': '환불 요청', 'Post-shipment claim': '출고 후 클레임 접수', 'Verified refund applied': '환불 검증·적용' };
+function historyReason(item: RefundDetail['history'][number]) {
+  const label = item.toStatus === 'REQUESTED' || item.actorRole === 'system'
+    ? historyReasonLabel[item.reason] : undefined;
+  return label ?? claimEventReasonLabel({ action: item.toStatus, actorRole: item.actorRole, reason: item.reason });
+}
+
 export function AdminRefundsView({ cases, selected, busy, message, filters, onFilter, onSelect,
-  onApprove, onReject }: ViewProps) {
+  onApprove, onReject, onResume }: ViewProps) {
   function filter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -117,14 +127,20 @@ export function AdminRefundsView({ cases, selected, busy, message, filters, onFi
           </form>
           <form className="account-form refund-reject-form" onSubmit={reject}>
             <h3>반려</h3>
+            <p className="section-note">반려 사유는 고객에게 그대로 보입니다.</p>
             <label htmlFor="refund-rejection-reason">반려 사유</label>
             <textarea id="refund-rejection-reason" name="rejectionReason" rows={4} maxLength={500} required />
             <button type="submit" className="secondary-button" disabled={busy}>반려</button>
           </form>
         </div> : null}
+        {selected.status === 'PROCESSING' && !selected.postShipmentClaimId ? <div className="account-form">
+          <p>이미 승인한 환불을 이어서 처리합니다. 새 환불은 만들지 않습니다.</p>
+          <button type="button" className="primary-button" disabled={busy}
+            onClick={onResume}>모의 환불 재개</button>
+        </div> : null}
         <h3>처리 이력</h3>
         <ol className="refund-history">{selected.history.map((item, index) => <li key={`${item.createdAt}-${index}`}>
-          {statusLabel[item.toStatus as RefundStatus] ?? item.toStatus} · {item.reason} ·
+          {statusLabel[item.toStatus as RefundStatus] ?? item.toStatus} · {historyReason(item)} ·
           {' '}{new Date(item.createdAt).toLocaleString('ko-KR')}</li>)}</ol>
       </>}
     </section>
@@ -207,6 +223,28 @@ export default function AdminRefundsPage() {
     finally { setBusy(false); }
   }
 
+  async function resume() {
+    if (!apiOrigin || !selected || busy) return;
+    const id = selected.id;
+    setBusy(true); setMessage('');
+    try {
+      const response = await fetch(`${apiOrigin}/refunds/admin/cases/${encodeURIComponent(id)}/resume`,
+        { method: 'POST', credentials: 'include' });
+      if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
+      if (response.status === 404) { setMessage('요청 또는 모의 환불 환경을 확인해 주세요'); return; }
+      if (response.status === 409) {
+        setMessage('환불 상태가 변경됐습니다. 상세 내역을 다시 확인해 주세요');
+        await Promise.all([loadDetail(id), loadCases(filters)]).catch(() => {}); return;
+      }
+      if (!response.ok) { setMessage('환불 결과를 확인하지 못했습니다. 상태를 확인한 뒤 재개해 주세요'); return; }
+      setSelected(await response.json() as RefundDetail);
+      try { await loadCases(filters); }
+      catch { setMessage('환불 결과는 반영됐지만 목록을 새로고침하지 못했습니다'); return; }
+      setMessage('모의 환불 결과를 반영했습니다');
+    } catch { setMessage('환불 결과를 확인하지 못했습니다. 상태를 확인한 뒤 재개해 주세요'); }
+    finally { setBusy(false); }
+  }
+
   return <main id="main-content" tabIndex={-1} className="shell account-shell">
     <a className="text-link" href="/account">내 계정으로</a>
     <h1>취소·환불 관리</h1>
@@ -222,6 +260,6 @@ export default function AdminRefundsPage() {
         setBusy(true); setMessage(''); void loadDetail(id)
           .catch(() => setMessage('환불 요청 상세를 불러오지 못했습니다')).finally(() => setBusy(false));
       }} onApprove={(reason, lines) => void decide('approve', reason, lines)}
-      onReject={(reason) => void decide('reject', reason)} /> : null}
+      onReject={(reason) => void decide('reject', reason)} onResume={() => void resume()} /> : null}
   </main>;
 }

@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  appendUniqueFulfillments, createFulfillmentRequestCoordinator, fulfillmentFailureMessage,
-  fulfillmentSaveDisposition, shouldReleaseFulfillmentKey,
+  appendUniqueFulfillments, createFulfillmentRequestCoordinator, fulfillmentConflictMessage,
+  fulfillmentFailureMessage, fulfillmentSaveDisposition, shouldReleaseFulfillmentKey,
 } from '../../fulfillment-ui';
 import { newId } from '../../../../lib/new-id';
 
@@ -49,6 +49,10 @@ type AdminViewProps = {
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 const statuses: FulfillmentStatus[] = ['READY', 'PACKING', 'DELAYED', 'SHIPPED', 'CANCELLED'];
+
+const seoulDate = (value: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul',
+  year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
+const seoulTime = (value: string) => new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' });
 
 function categoryName(category: { id: string; name: string } | string) {
   return typeof category === 'string' ? category : category.name;
@@ -115,7 +119,7 @@ export function AdminFulfillmentView({ setting, items, selected, statusFilter, s
           placeholder="판매자 UUID" required />
         <p>현재 판매자 {setting.owoolSellerDisplayName ?? '미지정'}</p>
         <p>설정 버전 {setting.version}</p>
-        {setting.updatedAt ? <p>최종 변경일 {setting.updatedAt.slice(0, 10)}</p> : null}
+        {setting.updatedAt ? <p>최종 변경일 {seoulDate(setting.updatedAt)}</p> : null}
         <label htmlFor="setting-reason">변경 사유</label>
         <textarea id="setting-reason" name="settingReason" rows={3} maxLength={500} required />
         <button type="submit" className="primary-button" disabled={busy}>담당 판매자 저장</button>
@@ -167,6 +171,7 @@ export function AdminFulfillmentView({ setting, items, selected, statusFilter, s
           key={line.optionId ?? `${line.productName}-${index}`}>
           <strong>{line.productName}</strong> · {line.optionName} · {line.quantity}개
         </li>)}</ul>
+        {selected.status === 'CANCELLED' ? <p>취소된 발송 주문은 정정할 수 없습니다</p> :
         <form className="account-form fulfillment-correction-form" onSubmit={correct}>
           <label htmlFor="corrected-status">정정 상태</label>
           <select id="corrected-status" name="correctedStatus" defaultValue={selected.status}>
@@ -192,12 +197,13 @@ export function AdminFulfillmentView({ setting, items, selected, statusFilter, s
           <label htmlFor="admin-customer-message">고객 안내</label>
           <textarea id="admin-customer-message" name="customerMessage" rows={3} maxLength={500} required />
           <button type="submit" className="primary-button" disabled={busy}>정정 저장</button>
-        </form>
+        </form>}
         <h3>사건 이력</h3>
         {selected.events.length === 0 ? <p>기록된 사건이 없습니다</p> :
           <ol className="fulfillment-event-list">{selected.events.map((event, index) => <li
             key={`${event.occurredAt}-${event.action}-${index}`}>
             <strong>{event.action}</strong> · {event.fromStatus ?? '-'} → {event.toStatus ?? event.status ?? '-'}
+            <p>사건 시각 {seoulTime(event.occurredAt)}</p>
             {event.reason ? <p>정정 사유: {event.reason}</p> : null}
             {event.customerMessage ? <p>고객 안내: {event.customerMessage}</p> : null}
             <p>변경 전 {snapshot(event.before)}</p><p>변경 후 {snapshot(event.after)}</p>
@@ -331,7 +337,7 @@ export default function AdminFulfillmentPage() {
         if (!requests.current!.isLatest('mutation', request)) return;
         if (shouldReleaseFulfillmentKey(disposition, reloaded)) keys.current.delete(identity);
         if (!reloaded) throw new Error('Authoritative reload unavailable');
-        setMessage(response.status === 409 ? '다른 처리로 상태가 변경되어 최신 정보를 다시 불러왔습니다' : success);
+        setMessage(response.status === 409 ? await fulfillmentConflictMessage(response) : success);
         return;
       }
       if (shouldReleaseFulfillmentKey(disposition, false, response.status)) keys.current.delete(identity);

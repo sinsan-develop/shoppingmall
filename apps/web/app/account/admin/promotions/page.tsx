@@ -9,7 +9,7 @@ type Campaign = { id: string; title: string; kind: 'goods_discount' | 'shipping_
   minimumEligibleGoodsWon: number; amountKind: 'fixed' | 'percent'; amountValue: number;
   maxDiscountWon: number | null; directIssueLimit: number | null; totalUseLimit: number;
   perAccountUseLimit: number; directIssuedCount: number; activeUseCount: number;
-  stopReason?: string | null };
+  codes?: { code: string; version: number }[]; stopReason?: string | null };
 type RuleInput = { kind: Campaign['kind']; scope: Campaign['scope']; targetIds: string[];
   startsAt: string; endsAt: string; minimumEligibleGoodsWon: number;
   amountKind: Campaign['amountKind']; amountValue: number; maxDiscountWon: number | null;
@@ -22,21 +22,39 @@ type ViewProps = { campaigns: Campaign[]; busy: boolean; onCreate: (input: Campa
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 const won = (value: number) => `${value.toLocaleString('ko-KR')}원`;
+export function promotionAmount(value: string, amountKind: Campaign['amountKind']) {
+  return amountKind === 'percent' ? Math.round(Number(value) * 100) : Number(value);
+}
+const conflictMessages = new Map([
+  ['Promotion code exists', '이미 쓰인 공용 코드입니다. 다른 코드를 입력해 주세요'],
+  ['Promotion already granted', '이미 이 버전의 쿠폰을 발행한 고객입니다. 다시 발행하지 않았습니다'],
+  ['Promotion stopped', '이미 중지된 프로모션입니다. 목록을 확인해 주세요'],
+  ['Promotion limit reached', '직접 발행 한도를 모두 썼습니다'],
+  ['Promotion issue unavailable', '직접 발행 한도가 없는 프로모션이라 직접 발행할 수 없습니다'],
+]);
+export function promotionConflictMessage(reason?: string) {
+  return conflictMessages.get(reason ?? '') ?? '한도·중지 상태가 바뀌었습니다. 목록을 확인해 주세요';
+}
 function localDateTime(value: string) {
   const date = new Date(value);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function RuleFields({ prefix, initial }: { prefix: string; initial?: Campaign }) {
+function RuleFields({ prefix, initial, hasDirectLimit }: {
+  prefix: string; initial?: Campaign; hasDirectLimit: boolean }) {
   const [kind, setKind] = useState<Campaign['kind']>(initial?.kind ?? 'goods_discount');
   const [amountKind, setAmountKind] = useState<Campaign['amountKind']>(initial?.amountKind ?? 'fixed');
   const [scope, setScope] = useState<Campaign['scope']>(initial?.scope ?? 'all');
+  const [code, setCode] = useState('');
   return <>
     <label htmlFor={`${prefix}-kind`}>혜택 종류</label>
-    <select id={`${prefix}-kind`} name="kind" value={kind} onChange={(event) => {
+    <select id={`${prefix}-kind`} name={initial ? undefined : 'kind'} disabled={initial !== undefined}
+      value={kind} onChange={(event) => {
       const next = event.currentTarget.value as Campaign['kind']; setKind(next);
       if (next === 'shipping_support') setAmountKind('fixed');
     }}><option value="goods_discount">상품 할인</option><option value="shipping_support">배송비 지원</option></select>
+    {initial ? <><input type="hidden" name="kind" value={kind} />
+      <p>혜택 종류는 바꿀 수 없습니다. 다른 혜택은 새 프로모션으로 등록해 주세요</p></> : null}
     <label htmlFor={`${prefix}-scope`}>적용 대상</label>
     <select id={`${prefix}-scope`} name="scope" value={scope} onChange={(event) =>
       setScope(event.currentTarget.value as Campaign['scope'])}>
@@ -62,7 +80,7 @@ function RuleFields({ prefix, initial }: { prefix: string; initial?: Campaign })
         <option value="fixed">정액 · 원</option><option value="percent">정률 · %</option>
       </select></> : <input type="hidden" name="amountKind" value="fixed" />}
     <label htmlFor={`${prefix}-amount`}>{amountKind === 'percent' ? '할인율 · %' : '혜택 금액 · 원'}</label>
-    <input id={`${prefix}-amount`} name="amountValue" type="number" min={amountKind === 'percent' ? '0.01' : '1'}
+    <input key={kind} id={`${prefix}-amount`} name="amountValue" type="number" min={amountKind === 'percent' ? '0.01' : '1'}
       max={amountKind === 'percent' ? 100 : undefined} step={amountKind === 'percent' ? '0.01' : '1'} required
       defaultValue={initial ? (initial.amountKind === 'percent' ? initial.amountValue / 100 : initial.amountValue) :
         (kind === 'shipping_support' ? 3000 : 5000)} />
@@ -70,7 +88,10 @@ function RuleFields({ prefix, initial }: { prefix: string; initial?: Campaign })
     <input id={`${prefix}-cap`} name="maxDiscountWon" type="number" min="1" step="1"
       required={amountKind === 'percent'} defaultValue={initial?.maxDiscountWon ?? ''} />
     <label htmlFor={`${prefix}-code`}>공용 코드 · 선택</label>
-    <input id={`${prefix}-code`} name="code" maxLength={40} autoComplete="off" placeholder="예: HARVEST2026" />
+    <input id={`${prefix}-code`} name="code" maxLength={40} autoComplete="off" placeholder="예: HARVEST2026"
+      value={code} onChange={(event) => setCode(event.currentTarget.value)} />
+    {!code.trim() && !hasDirectLimit ?
+      <p>공용 코드와 직접 발행 한도를 모두 비우면 고객이 이 혜택을 받을 방법이 없습니다</p> : null}
   </>;
 }
 
@@ -84,16 +105,16 @@ function readRule(form: HTMLFormElement): RuleInput {
     startsAt: new Date(String(data.get('startsAt'))).toISOString(),
     endsAt: new Date(String(data.get('endsAt'))).toISOString(),
     minimumEligibleGoodsWon: Number(data.get('minimumEligibleGoodsWon')),
-    amountKind, amountValue: Number(data.get('amountValue')) * (amountKind === 'percent' ? 100 : 1),
+    amountKind, amountValue: promotionAmount(String(data.get('amountValue')), amountKind),
     maxDiscountWon: cap ? Number(cap) : null, code: String(data.get('code') ?? '').trim() || null };
 }
 
 export function AdminPromotionsView({ campaigns, busy, onCreate, onVersion, onStop, onGrant }: ViewProps) {
+  const [directLimit, setDirectLimit] = useState('');
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    const directLimit = String(data.get('directIssueLimit') ?? '').trim();
     onCreate({ ...readRule(form), title: String(data.get('title') ?? '').trim(),
       directIssueLimit: directLimit ? Number(directLimit) : null,
       totalUseLimit: Number(data.get('totalUseLimit')),
@@ -106,9 +127,10 @@ export function AdminPromotionsView({ campaigns, busy, onCreate, onVersion, onSt
       <form className="account-form" onSubmit={create}>
         <label htmlFor="promotion-title">이름</label>
         <input id="promotion-title" name="title" maxLength={160} required />
-        <RuleFields prefix="promotion-new" />
+        <RuleFields prefix="promotion-new" hasDirectLimit={directLimit !== ''} />
         <label htmlFor="promotion-issue-limit">직접 발행 한도 · 선택</label>
-        <input id="promotion-issue-limit" name="directIssueLimit" type="number" min="1" step="1" />
+        <input id="promotion-issue-limit" name="directIssueLimit" type="number" min="1" step="1"
+          value={directLimit} onChange={(event) => setDirectLimit(event.currentTarget.value)} />
         <label htmlFor="promotion-total-limit">전체 사용 한도 · 횟수</label>
         <input id="promotion-total-limit" name="totalUseLimit" type="number" min="1" step="1" required defaultValue={100} />
         <label htmlFor="promotion-account-limit">고객별 사용 한도 · 횟수</label>
@@ -124,7 +146,12 @@ export function AdminPromotionsView({ campaigns, busy, onCreate, onVersion, onSt
           <p>{item.kind === 'goods_discount' ? '상품 할인' : '배송비 지원'} ·
             {item.status === 'active' ? '진행 중' : '중지'} · 버전 {item.version}</p>
           <p>{item.amountKind === 'percent' ? `${item.amountValue / 100}%` : won(item.amountValue)} ·
-            최소 적격 상품금액 {won(item.minimumEligibleGoodsWon)}</p>
+            최소 적격 상품금액 {won(item.minimumEligibleGoodsWon)}{item.maxDiscountWon === null ? '' :
+              ` · 최대 혜택액 ${won(item.maxDiscountWon)}`}</p>
+          <p>{item.codes?.length ? `공용 코드 ${item.codes.map((entry) =>
+            `${entry.code}(버전 ${entry.version})`).join(', ')}` : '공용 코드 없음'}</p>
+          {item.status === 'active' && !item.codes?.length && !item.directIssueLimit ?
+            <p>이 프로모션은 공용 코드도 직접 발행 한도도 없어 고객이 받을 방법이 없습니다. 새 버전에 공용 코드를 넣어 주세요</p> : null}
           <p>기간 {new Date(item.startsAt).toLocaleString('ko-KR')}부터 {new Date(item.endsAt).toLocaleString('ko-KR')}까지</p>
           <p>대상 {item.scope === 'all' ? '전체 상품' :
             `${item.scope === 'sellers' ? '판매자' : '옵션'} ${item.targetIds.join(', ')}`}</p>
@@ -133,7 +160,8 @@ export function AdminPromotionsView({ campaigns, busy, onCreate, onVersion, onSt
             <details><summary>새 버전</summary>
               <form className="account-form" onSubmit={(event) => {
                 event.preventDefault(); onVersion(item.id, readRule(event.currentTarget));
-              }}><RuleFields key={`${item.id}-${item.version}`} prefix={`version-${item.id}`} initial={item} />
+              }}><RuleFields key={`${item.id}-${item.version}`} prefix={`version-${item.id}`} initial={item}
+                hasDirectLimit={item.directIssueLimit !== null} />
                 <button type="submit" className="secondary-button" disabled={busy}>새 버전 저장</button>
               </form></details>
             {item.directIssueLimit ? <form className="account-form" onSubmit={(event) => {
@@ -198,7 +226,9 @@ export default function AdminPromotionsPage() {
         body: JSON.stringify(body) });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return false; }
       if (!response.ok) {
-        setMessage(response.status === 409 ? '한도·중지 상태가 바뀌었습니다. 목록을 확인해 주세요' :
+        const failure = response.status === 409 ?
+          await response.json().catch(() => null) as { reason?: string } | null : null;
+        setMessage(response.status === 409 ? promotionConflictMessage(failure?.reason) :
           '저장하지 못했습니다. 입력값과 목록을 확인해 주세요');
         await reload().catch(() => {}); return false;
       }

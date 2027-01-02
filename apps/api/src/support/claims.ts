@@ -61,7 +61,8 @@ export async function createClaim(db: Db, input: ClaimInput) {
       FOR UPDATE`, [input.shipmentOrderId])).rows[0];
     if (!fulfillment) throw new Error('Support unavailable');
     const shippedEvent = await client.query(`SELECT 1 FROM shipment_fulfillment_events
-      WHERE shipment_order_id=$1 AND action='MARK_SHIPPED' AND to_status='SHIPPED'
+      WHERE shipment_order_id=$1 AND action IN ('MARK_SHIPPED','ADMIN_CORRECT')
+        AND to_status='SHIPPED'
       LIMIT 1`, [input.shipmentOrderId]);
     if (!shippedEvent.rowCount) throw new Error('Support unavailable');
     const line = (await client.query<{ productId: string; sellerId: string;
@@ -249,7 +250,7 @@ export async function replyToClaim(db: Db, input: { claimId: string; sellerId: s
       return { id: prior.id };
     }
     if (!['REQUESTED','SELLER_REPLIED'].includes(claim.status))
-      throw new Error('Support conflict');
+      throw new Error('Support claim decided');
     const message = (await client.query<{ id: string }>(`INSERT INTO support_claim_messages
       (claim_id,author_account_id,author_role,body,idempotency_key)
       VALUES ($1,$2,'seller',$3,$4) RETURNING id`,
@@ -470,7 +471,8 @@ env: { APP_ENV?: string; PAYMENT_MODE?: string } = process.env) {
     if (order?.status !== 'PAID' || shipment?.status !== 'PAID' ||
         fulfillment?.status !== 'SHIPPED') throw new Error('Support unavailable');
     const shippedEvent = await client.query(`SELECT 1 FROM shipment_fulfillment_events
-      WHERE shipment_order_id=$1 AND action='MARK_SHIPPED' AND to_status='SHIPPED'
+      WHERE shipment_order_id=$1 AND action IN ('MARK_SHIPPED','ADMIN_CORRECT')
+        AND to_status='SHIPPED'
       LIMIT 1`, [located.shipmentId]);
     if (!shippedEvent.rowCount) throw new Error('Support unavailable');
     await client.query(`SELECT option_id FROM shipment_order_lines

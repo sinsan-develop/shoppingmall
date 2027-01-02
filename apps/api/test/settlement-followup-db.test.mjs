@@ -12,6 +12,8 @@ import { createApp } from '../src/app.ts';
 const expectedDatabase = process.env.S6_FOLLOWUP_TEST_DB_NAME ?? 'shoppingmall_s6_followup_1009';
 const expectedMigrationCount = Number(process.env.S6_FOLLOWUP_TEST_MIGRATIONS ?? 23);
 
+// 정정은 기록한 날짜로 잡히므로 조회 기간은 올해(한국 시간) 말까지로 한다.
+const thisYearEnd = `${new Date(Date.now() + 9 * 3_600_000).getUTCFullYear()}-12-31`;
 test('isolated DB records immutable signed correction after completion', {
   skip: !process.env.S6_FOLLOWUP_TEST_DB_SYSTEM_ID,
 }, async () => {
@@ -67,7 +69,7 @@ test('isolated DB records immutable signed correction after completion', {
     const mixedSellerId = (await client.query(`INSERT INTO sellers(category_id,display_name)
       VALUES ($1,'QA 타 판매자') RETURNING id`, [categoryA])).rows[0].id;
     const all = await readSettlement(client, parseSettlementQuery({ from: '2026-01-01',
-      to: '2026-12-31', sellerId }));
+      to: thisYearEnd, sellerId }));
     assert.equal(all.totals.commission, 8000);
     assert.equal(all.totals.correction, 2000);
     assert.equal(all.groups.flatMap((group) => group.items)
@@ -159,7 +161,7 @@ test('isolated HTTP enforces admin-only corrections and exposes dated seller evi
     assert.equal((await (await send(admin)).json()).id, correctionId);
     assert.equal((await send(admin, { ...body, amountWon: 3000 })).status, 409);
     assert.equal((await send(admin, { ...body, requestId: randomUUID(), amountWon: 11000 })).status, 409);
-    const query = '?from=2026-01-01&to=2026-12-31';
+    const query = `?from=2026-01-01&to=${thisYearEnd}`;
     const adminReport = await fetch(`${base}/admin/settlement${query}&sellerId=${sellerId}`, {
       headers: { cookie: admin },
     });

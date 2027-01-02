@@ -77,6 +77,20 @@ export function correctionChoices(report: Pick<SettlementReport, 'groups' | 'lat
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 
+const retrySaveGuide = '연결이 끊겨 저장됐는지 확인하지 못했습니다. ' +
+  '이 화면에서 같은 내용으로 다시 기록해 주세요. 이미 저장됐어도 두 번 기록되지 않습니다.';
+const checkCompletionGuide = '연결이 끊겨 저장됐는지 확인하지 못했습니다. ' +
+  '같은 기간을 다시 조회해 완료 이력에 있는지 확인해 주세요.';
+
+export async function sendSettlement(path: string, body: object, lostMessage: string): Promise<Response> {
+  try {
+    return await fetch(`${apiOrigin}/admin/settlement/${path}`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch { throw new Error(lostMessage); }
+}
+
 function seoulToday() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric',
     month: '2-digit', day: '2-digit' }).format(new Date());
@@ -133,7 +147,8 @@ export function SettlementPage({ role }: { role: Role }) {
         if (!controller.signal.aborted) setAuthorized(true);
       } catch (reason) {
         if (!controller.signal.aborted) {
-          setError(reason instanceof Error ? reason.message : '계정을 확인하지 못했습니다.');
+          setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message :
+            '연결이 끊겨 계정을 확인하지 못했습니다. 새로고침해 주세요.');
           setBusy(false);
         }
       }
@@ -160,7 +175,8 @@ export function SettlementPage({ role }: { role: Role }) {
         const data = await response.json() as SettlementReport;
         if (!controller.signal.aborted) setReport(data);
       } catch (reason) {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '조회에 실패했습니다.');
+        if (!controller.signal.aborted) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message :
+          '연결이 끊겨 조회하지 못했습니다. 다시 조회해 주세요.');
       } finally { if (!controller.signal.aborted) setBusy(false); }
     }
     void load();
@@ -182,11 +198,8 @@ export function SettlementPage({ role }: { role: Role }) {
     setSaving(true); setError(''); setNotice('');
     const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
     try {
-      const response = await fetch(`${apiOrigin}/admin/settlement/completions`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId, from: filter.from, to: filter.to, reason,
-          expectedEventCount: shownEventCount(report, sellerId) }),
-      });
+      const response = await sendSettlement('completions', { sellerId, from: filter.from, to: filter.to, reason,
+        expectedEventCount: shownEventCount(report, sellerId) }, checkCompletionGuide);
       if (!response.ok) {
         const failure = await response.json().catch(() => null) as { status?: string } | null;
         if (response.status === 409) setReload((value) => value + 1);
@@ -215,11 +228,8 @@ export function SettlementPage({ role }: { role: Role }) {
         commissionRetry.current = { signature, requestId: newId() };
       }
       setSaving(true); setError(''); setNotice('');
-      const response = await fetch(`${apiOrigin}/admin/settlement/commissions`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sellerId, amountWon, occurredAt, reason,
-          requestId: commissionRetry.current.requestId }),
-      });
+      const response = await sendSettlement('commissions', { sellerId, amountWon, occurredAt, reason,
+        requestId: commissionRetry.current.requestId }, retrySaveGuide);
       if (!response.ok) throw new Error(response.status === 409
         ? '같은 요청 번호의 내용이 달라 기록하지 않았습니다.'
         : `수수료 기록에 실패했습니다. (${response.status})`);
@@ -246,15 +256,12 @@ export function SettlementPage({ role }: { role: Role }) {
       correctionRetry.current = { signature, requestId: newId() };
     setSaving(true); setError(''); setNotice('');
     try {
-      const response = await fetch(`${apiOrigin}/admin/settlement/corrections`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ originalEventId, direction, amountWon, reason,
-          requestId: correctionRetry.current.requestId }),
-      });
+      const response = await sendSettlement('corrections', { originalEventId, direction, amountWon, reason,
+        requestId: correctionRetry.current.requestId }, retrySaveGuide);
       if (!response.ok) throw new Error(response.status === 409
         ? '정정액이 원사건 잔액을 초과하거나 같은 요청 번호의 내용이 다릅니다.'
         : `정정 기록에 실패했습니다. (${response.status})`);
-      const saved = await response.json() as CorrectionReceipt;
+      const saved = await response.json().catch(() => { throw new Error(retrySaveGuide); }) as CorrectionReceipt;
       const resultMessage = correctionResultMessage(saved);
       correctionRetry.current = null;
       form.reset();

@@ -51,7 +51,8 @@ export class CustomerRefundController {
         throw new BadRequestException({ status: 'invalid_refund' });
       if (message === 'Refund unavailable') throw new NotFoundException();
       if (['Refund conflict', 'Refund event conflict', 'Restock unavailable'].includes(message))
-        throw new ConflictException({ status: 'refund_conflict' });
+        throw new ConflictException({ status: 'refund_conflict',
+          ...(error instanceof Error && typeof error.cause === 'string' ? { reason: error.cause } : {}) });
       if (error && typeof error === 'object' && 'code' in error && error.code === '42P01')
         throw new ServiceUnavailableException({ status: 'unavailable', dependency: 'database' });
       throw error;

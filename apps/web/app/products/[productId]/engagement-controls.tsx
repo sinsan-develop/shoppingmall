@@ -37,7 +37,7 @@ export function EngagementControlsView({ product, access, favorite, activeRestoc
   return <section className="engagement-controls" aria-label="찜과 재입고 신청">
     {access === 'loading' ? <p role="status">찜과 재입고 신청 확인 중</p> : null}
     {access === 'unauthorized' ? <p>로그인 후 찜과 재입고 신청을 이용하실 수 있습니다. <a className="text-link" href="/login">로그인</a></p> : null}
-    {access === 'forbidden' ? <p>찜과 재입고 신청은 구매자 역할로 전환한 뒤 이용하실 수 있습니다</p> : null}
+    {access === 'forbidden' ? <p>찜과 재입고 신청은 구매자만 이용하실 수 있습니다. 로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요</p> : null}
     {access === 'unavailable' ? <p role="alert">찜과 재입고 신청을 확인할 수 없습니다. 잠시 후 다시 이용해 주세요</p> : null}
     {access === 'ready' ? <>
       <button type="button" className="secondary-button" disabled={Boolean(busy)} onClick={onFavorite}

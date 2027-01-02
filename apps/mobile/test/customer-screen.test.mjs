@@ -63,7 +63,7 @@ async function ready(t, status = {}, overrides = {}, props = {}, holds = {}) {
   let tree;
   await act(async () => { tree = create(React.createElement(App, { api, ...(typeof props==='function'?props(api):props) })); });
   t.after(() => act(() => tree.unmount()));
-  return { tree, requests, status, api, sessionSettled };
+  return { tree, requests, status, overrides, api, sessionSettled };
 }
 
 test('이메일 HTTP 처리 중 이전 mock 버튼 핸들러도 새 인증을 시작하지 않는다',async t=>{
@@ -1409,4 +1409,172 @@ test('환불된 클레임은 환불 금액을 보여 준다', async t => {
   await until(() => tree.root.findAllByType('Pressable').some(x => x.props.accessibilityLabel?.includes('환불 완료 ·')));
   await act(async () => tree.root.findAllByType('Pressable').find(x => x.props.accessibilityLabel?.includes('환불 완료 ·')).props.onPress());
   await until(() => text(tree).includes('환불 금액 4,500원'));
+});
+const activePath = '/customer/checkout/reservations/active';
+const pendingId = 'bf66b7c1-b0f6-4346-8333-d42ee1c8e299';
+const heldView = (change = {}) => ({ id: key, status: 'ACTIVE', expiresAt: '2099-01-01T00:00:00.000Z', pendingOrderId: null,
+  quote: { totalWon: 9000, goodsWon: 6000, shippingWon: 3000,
+    shipments: [{ key: 'seller:qa', shippingMode: 'seller_direct', goodsWon: 6000, shippingWon: 3000, totalWon: 9000 }] }, ...change });
+const pendingOrder = { id: pendingId, status: 'PENDING_PAYMENT', payableWon: 8000, expiresAt: '2099-01-01T00:00:00.000Z', shipments: [] };
+
+test('앱을 다시 켜거나 로그아웃한 뒤에도 서버가 알려 준 결제 대기 주문을 이어서 결제한다', async t => {
+  const { tree, requests } = await ready(t, { [activePath]: 200 }, { [activePath]: heldView({ pendingOrderId: pendingId }),
+    [`/customer/checkout/orders/${pendingId}`]: pendingOrder,
+    [`/customer/checkout/orders/${pendingId}/payment-attempts`]: { status: 'DECLINED', mockOnly: true } }, { enableMockPayment: true });
+  const check = async () => {
+    await login(tree); await tap(tree, '장바구니');
+    assert.ok(text(tree).includes('주문 결제 대기 · 8,000원'), text(tree));
+    assert.ok(text(tree).includes('서버 확인 결제금액 8,000원'));
+    assert.equal(button(tree, '주문 생성').props.disabled, true); assert.equal(button(tree, '예약 해제').props.disabled, true);
+  };
+  await check(); await tap(tree, '로그아웃'); await check();
+  await tap(tree, '모의 결제 승인');
+  assert.ok(requests.some(([path, method]) => method === 'POST' && path === `/customer/checkout/orders/${pendingId}/payment-attempts`));
+});
+
+test('결제 대기 주문을 읽지 못하면 같은 예약으로 새 주문을 만들지 않는다', async t => {
+  const { tree } = await ready(t, { [activePath]: 200, [`/customer/checkout/orders/${pendingId}`]: 503 },
+    { [activePath]: heldView({ pendingOrderId: pendingId }) });
+  await login(tree); await tap(tree, '장바구니');
+  assert.ok(text(tree).includes('서버 기능을 사용할 수 없습니다.'));
+  assert.equal(button(tree, '주문 생성').props.disabled, true);
+});
+
+test('재고 예약이 이미 있던 예약을 돌려주면 그 결제 대기 주문도 되찾는다', async t => {
+  const { tree } = await ready(t, {}, { '/customer/checkout/reservations': heldView({ pendingOrderId: pendingId }),
+    [`/customer/checkout/reservations/${key}`]: heldView({ pendingOrderId: pendingId }), [`/customer/checkout/orders/${pendingId}`]: pendingOrder });
+  await login(tree); await tap(tree, '장바구니'); await tap(tree, '재고 예약');
+  assert.ok(text(tree).includes('주문 결제 대기 · 8,000원'), text(tree));
+});
+
+test('예약 해제·담기·주문·결제가 막히면 서버가 알려 준 까닭을 보여 준다', async t => {
+  const { tree, status, overrides } = await ready(t, { [activePath]: 200 }, { [activePath]: heldView(),
+    [`/catalog/products/${key}`]: { ...soldOut, options: [{ ...soldOut.options[0], sellableQuantity: 5 }] } }, { enableMockPayment: true });
+  const refuse = (path, reason) => { status[path] = 409; overrides[path] = { status: 'conflict', reason }; };
+  await login(tree); await openPepper(tree);
+  refuse(`/customer/cart/items/${key}`, 'Active reservation exists'); await tap(tree, '기본 담기');
+  assert.ok(text(tree).includes('이미 예약한 재고가 있습니다.'), text(tree));
+  await tap(tree, '장바구니');
+  refuse(`/customer/checkout/reservations/${key}`, 'Pending order exists'); await tap(tree, '예약 해제');
+  assert.ok(text(tree).includes('결제를 기다리는 주문이 있어 예약을 해제할 수 없습니다.'));
+  refuse('/customer/checkout/orders', 'Shipping unavailable'); await tap(tree, '주문 생성');
+  assert.ok(text(tree).includes('선택한 배송지로는 배송할 수 없습니다.'));
+  overrides[activePath] = heldView({ pendingOrderId: pendingId }); overrides[`/customer/checkout/orders/${pendingId}`] = pendingOrder;
+  await tap(tree, '장바구니');
+  refuse(`/customer/checkout/orders/${pendingId}/payment-attempts`, 'Reservation cancelled'); await tap(tree, '모의 결제 승인');
+  assert.ok(text(tree).includes('예약이 취소되어 이 주문은 결제할 수 없습니다.'));
+});
+
+test('쿠폰을 쓸 수 없는 까닭과 발송 묶음을 알려 준다', async t => {
+  const path = `/customer/checkout/reservations/${key}/promotions/quote`;
+  const { tree, status, overrides } = await ready(t, { [activePath]: 200 }, { [activePath]: heldView() });
+  await login(tree); await tap(tree, '장바구니');
+  const conflict = detail => ({ status: 'promotion_quote_conflict', shipmentKey: null, ...detail });
+  for (const [code, body, expected] of [
+    [409, conflict({ reason: 'minimum', minimumWon: 30000 }), '상품 할인 쿠폰: 대상 상품을 30,000원 이상 담아야 합니다.'],
+    [409, conflict({ reason: 'ended', shipmentKey: 'seller:qa' }), '발송 묶음 1 배송 지원: 사용 기간이 끝났습니다.'],
+    [409, conflict({ reason: 'stopped' }), '운영자가 중지한'], [409, conflict({ reason: 'not_started' }), '아직 사용 기간이 아닙니다'],
+    [409, conflict({ reason: 'used' }), '횟수를 넘었습니다'], [409, conflict({ reason: 'sold_out' }), '모두 사용됐습니다'],
+    [409, conflict({ reason: 'not_eligible' }), '쿠폰 대상 상품이 없습니다'], [409, conflict({ reason: 'reservation' }), '재고 예약이 끝났습니다'],
+    [409, conflict({ reason: 'product' }), '상품 판매 상태가 바뀌었습니다'], [409, conflict({ reason: 'new_reason' }), '다시 조회해 주세요'],
+    [404, {}, '없는 코드이거나'], [429, { status: 'promotion_code_limited' }, '여러 번 입력해 잠시 막혔습니다'],
+  ]) {
+    status[path] = code; overrides[path] = body; await tap(tree, '혜택 재견적');
+    assert.ok(text(tree).includes(expected), `${expected}\n${text(tree)}`);
+    assert.equal(/seller:qa|new_reason/.test(text(tree)), false);
+  }
+});
+
+const openPaid = async (tree, order) => { await tap(tree, '주문·배송');
+  await act(async () => input(tree, '본인 주문 번호').props.onChangeText(order.id)); await tap(tree, '주문·배송 조회'); };
+
+test('지연 사유와 고객 안내를 함께 보이고 결제 전 출고 상태를 우리말로 보인다', async t => {
+  const shipment = (id, fulfillment) => ({ id, status: 'PAID', payableWon: 0, lines: [], fulfillment });
+  const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [
+    shipment('a', { status: 'DELAYED', delayedReason: '수확 지연', customerMessage: '다음 주에 보냅니다' }),
+    shipment('b', { status: 'PAYMENT_PENDING', delayedReason: null, customerMessage: null })] };
+  const { tree } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [], nextCursor: null },
+    [`/customer/checkout/orders/${key}`]: order });
+  await login(tree); await openPaid(tree, order);
+  for (const part of ['지연 사유 수확 지연', '다음 주에 보냅니다', '출고 상태 결제 대기']) assert.ok(text(tree).includes(part), part);
+  assert.equal(text(tree).includes('PAYMENT_PENDING'), false);
+});
+
+test('환불 반려 사유와 이미 출고된 발송의 거절 까닭을 보여 준다', async t => {
+  const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID', fulfillment: { status: 'READY' },
+    lines: [{ optionId: key, productName: '고추', optionName: '기본', quantity: 1 }] }] };
+  const path = `/customer/checkout/orders/${key}/refund-cases`;
+  const refund = { id: 'a', status: 'REJECTED', shipmentOrderId: key, reason: '변심', decisionReason: '이미 포장을 마쳤습니다', totalRefundWon: 0,
+    amountFinal: true, estimateAvailable: true, history: [], lines: [] };
+  const { tree, status, overrides } = await ready(t, {}, { '/customer/checkout/orders?status=PAID&limit=20': { items: [], nextCursor: null },
+    [`/customer/checkout/orders/${key}`]: order, [path]: [refund, { ...refund, id: 'b', decisionReason: null }] });
+  await login(tree); await openPaid(tree, order);
+  assert.equal(text(tree).split('반려 사유 ').length, 2); assert.ok(text(tree).includes('반려 사유 이미 포장을 마쳤습니다'));
+  await tap(tree, '발송 묶음 1 취소·환불 선택');
+  await act(async () => { input(tree, '고추 기본 취소 수량').props.onChangeText('1'); input(tree, '취소 상세 사유').props.onChangeText('변심'); });
+  status[path] = 409; overrides[path] = { status: 'refund_conflict', reason: 'Shipment already shipped' };
+  await tap(tree, '취소·환불 요청 접수');
+  assert.ok(text(tree).includes('이미 출고된 발송이라 취소할 수 없습니다.'));
+});
+
+for (const label of ['기본 담기', '찜 추가', '문의 접수']) test(`로그인하지 않고 ${label}를 누르면 안내하고 로그인한 뒤 보던 상품으로 돌아온다`, async t => {
+  const { tree, status, overrides } = await ready(t, {}, { [productPath]: { ...soldOut, options: [{ ...soldOut.options[0], sellableQuantity: 5 }] },
+    '/customer/favorites': [saved] });
+  await until(() => button(tree, '시험 고추 상세')?.props.disabled === false); await openPepper(tree);
+  await act(async () => { input(tree, '상품 문의').props.onChangeText('보관 방법'); input(tree, '담을 수량').props.onChangeText('2'); });
+  await tap(tree, label);
+  assert.ok(text(tree).includes('로그인 후 이용할 수 있습니다.'), text(tree));
+  const submit = async () => { await act(async () => { input(tree, '이메일').props.onChangeText('qa@example.test'); input(tree, '비밀번호').props.onChangeText('Test-passphrase-1014'); });
+    await tap(tree, '구매자 로그인'); };
+  status['/auth/login'] = 401; await submit();
+  assert.ok(text(tree).includes('이메일과 비밀번호를 확인해 주세요.')); assert.equal(input(tree, '이메일').props.value, 'qa@example.test');
+  delete status['/auth/login']; delete overrides['/auth/login']; await submit();
+  await until(() => button(tree, '찜 해제')?.props.disabled === false, () => text(tree));
+  assert.equal(input(tree, '상품 문의').props.value, '보관 방법'); assert.equal(input(tree, '담을 수량').props.value, '2');
+});
+
+test('로그인하지 않고 다른 화면으로 옮기면 나중 로그인은 상품 목록에서 시작한다', async t => {
+  const { tree } = await ready(t, {}, { [productPath]: soldOut });
+  await until(() => button(tree, '시험 고추 상세')?.props.disabled === false); await openPepper(tree);
+  await tap(tree, '기본 재입고 신청'); assert.ok(text(tree).includes('로그인 후 이용할 수 있습니다.'));
+  await tap(tree, '상품'); await login(tree);
+  assert.ok(button(tree, '검색')); assert.equal(button(tree, '기본 담기'), undefined);
+});
+
+test('적던 문의는 같은 상품에만 남고 다른 상품을 열면 비운다', async t => {
+  const other = { ...soldOut, productId: pendingId, title: '시험 감자' };
+  const { tree } = await ready(t, {}, { '/catalog/products?q=&sort=latest&page=1': [soldOut, other].map(item => ({ ...item, minPriceWon: 3000 })),
+    [productPath]: soldOut, [`/catalog/products/${pendingId}`]: other });
+  await login(tree); await openPepper(tree);
+  await act(async () => input(tree, '상품 문의').props.onChangeText('고추 문의'));
+  await tap(tree, '상품'); await openPepper(tree); assert.equal(input(tree, '상품 문의').props.value, '고추 문의');
+  await tap(tree, '상품'); await tap(tree, '시험 감자 상세');
+  assert.ok(text(tree).includes('시험 감자')); assert.equal(input(tree, '상품 문의').props.value, '');
+});
+
+for (const [menu, path, failed, empty, blank] of [
+  ['장바구니', '/customer/cart', '장바구니를 불러오지 못했습니다.', '장바구니가 비어 있습니다.', []],
+  ['주문·배송', '/customer/checkout/orders?status=PAID&limit=20', '주문을 불러오지 못했습니다.', '결제 완료 주문이 없습니다.', { items: [], nextCursor: null }],
+  ['내 문의', '/customer/support/questions', '문의를 불러오지 못했습니다.', '접수한 문의가 없습니다.', { items: [], nextCursor: null }],
+  ['상품', '/catalog/products?q=&sort=latest&page=1', '상품을 불러오지 못했습니다.', '판매 가능한 상품이 없습니다.', []],
+]) test(`${menu} 화면은 읽는 중이거나 읽지 못했을 때 비었다고 하지 않는다`, async t => {
+  const holds = {}; const { tree, status } = await ready(t, {}, { [path]: blank }, {}, holds);
+  await login(tree); await tap(tree, menu);
+  assert.ok(text(tree).includes(empty)); assert.equal(text(tree).includes(failed), false);
+  let release; holds[path] = new Promise(resolve => { release = resolve; }); t.after(() => release());
+  await act(async () => button(tree, menu).props.onPress());
+  assert.equal(text(tree).includes(empty), false, '읽는 중'); assert.equal(text(tree).includes(failed), false);
+  status[path] = 503; release(); await until(() => button(tree, menu).props.disabled === false);
+  assert.ok(text(tree).includes(failed), text(tree)); assert.equal(text(tree).includes(empty), false);
+});
+
+test('확인 스위치 옆에 무엇을 켜는지 보인다', async t => {
+  const order = { id: key, status: 'PAID', payableWon: 9000, shipments: [{ id: key, status: 'PAID', fulfillment: { status: 'SHIPPED' },
+    lines: [{ optionId: key, productName: '고추', optionName: '기본', quantity: 1, claimAvailableQuantity: 1 }] }] };
+  const { tree } = await ready(t, { [`/customer/support/confirmations/${key}/${key}`]: 404 }, { '/customer/checkout/orders?status=PAID&limit=20': { items: [], nextCursor: null },
+    [`/customer/checkout/orders/${key}`]: order });
+  const beside = label => toggle(tree, label).parent.findAllByType('Text').map(node => node.props.children);
+  await login(tree); await openProfile(tree); assert.deepEqual(beside('탈퇴 요청 안내 확인'), ['탈퇴 요청 안내 확인']);
+  await openPaid(tree, order); await tap(tree, '고추 기본 구매확정·리뷰·클레임');
+  assert.deepEqual(beside('상품 수령 확인'), ['상품 수령 확인']);
 });

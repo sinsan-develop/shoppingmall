@@ -5,9 +5,25 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { completionCandidates, completionOverlaps, SettlementPage,
   completionFailureMessage, correctionChoices, correctionResultMessage, seoulInputToIso,
-  shownEventCount } from '../app/account/settlement-page.tsx';
+  sendSettlement, shownEventCount } from '../app/account/settlement-page.tsx';
 
 const source = readFileSync(new URL('../app/account/settlement-page.tsx', import.meta.url), 'utf8');
+
+test('a settlement save that loses its connection explains it in Korean and how to check', async (t) => {
+  const guide = '저장됐는지 확인해 주세요.';
+  t.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+  await assert.rejects(sendSettlement('commissions', { amountWon: 1 }, guide), { message: guide });
+  const saved = new Response('{}', { status: 200 });
+  const call = t.mock.method(globalThis, 'fetch', async () => saved);
+  assert.equal(await sendSettlement('commissions', { amountWon: 1 }, guide), saved);
+  assert.match(call.mock.calls[0].arguments[0], /\/admin\/settlement\/commissions$/);
+  assert.equal(call.mock.calls[0].arguments[1].body, '{"amountWon":1}');
+  for (const path of ['completions', 'commissions', 'corrections'])
+    assert.match(source, new RegExp(`sendSettlement\\('${path}'`));
+  assert.match(source, /완료 이력/);
+  assert.match(source, /두 번 기록되지 않습니다/);
+});
+
 const completions = [{ sellerId: 'farm-a', startDate: '2026-05-01', endDate: '2026-05-20' }];
 
 test('a completed seller period blocks only that seller when dates overlap', () => {

@@ -128,7 +128,11 @@ export class CustomerEngagement {
                    WHEN EXISTS(SELECT 1 FROM product_sale_stop_requests stop
                      WHERE stop.product_id=sub.product_id AND stop.status='approved') THEN 'sale_stopped'
                    WHEN o.id IS NULL THEN 'missing'
-                   WHEN coalesce(i.sellable_quantity,0)>0 THEN 'available'
+                   WHEN coalesce(i.sellable_quantity,0)>coalesce((
+                     SELECT sum(l.quantity) FROM checkout_reservation_lines l
+                     JOIN checkout_reservations h ON h.id=l.reservation_id
+                     WHERE l.option_id=o.id AND h.status='ACTIVE' AND h.expires_at>clock_timestamp()
+                   ),0) THEN 'available'
                    ELSE 'sold_out' END AS "optionState"
        FROM restock_subscriptions sub
        LEFT JOIN product_publications pub ON pub.product_id=sub.product_id
@@ -167,7 +171,12 @@ export class CustomerEngagement {
       const stock = await client.query<{ sellable_quantity: number }>(
         'SELECT sellable_quantity FROM inventory_levels WHERE option_id=$1 FOR SHARE', [optionId],
       );
-      if ((stock.rows[0]?.sellable_quantity ?? 0) > 0) throw new Error('Option available');
+      const held = await client.query<{ quantity: number }>(
+        `SELECT coalesce(sum(l.quantity),0)::int AS quantity FROM checkout_reservation_lines l
+         JOIN checkout_reservations h ON h.id=l.reservation_id
+         WHERE l.option_id=$1 AND h.status='ACTIVE' AND h.expires_at>clock_timestamp()`, [optionId],
+      );
+      if ((stock.rows[0]?.sellable_quantity ?? 0) > held.rows[0].quantity) throw new Error('Option available');
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO restock_subscriptions(account_id,product_id,option_name)
          VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id`,

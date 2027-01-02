@@ -13,7 +13,7 @@ type Event = { id: string; title: string; description: string; displayOrder: num
   startAt: string; endAt: string; productIds: string[]; heroProductId: string; heroImageId: string | null };
 type Payload = { menu: Menu[]; events: Event[]; recommendations: string[] };
 type Draft = { version: number; payload: Payload };
-type Preview = { payload: Payload; excluded: { kind: string; id: string; reason: string }[] };
+type Preview = { payload: Payload; excluded: { kind: string; id: string; reason: string; title?: string }[] };
 type History = { id: string; publishedByAccountId: string; publishedAt: string };
 type Props = { draft: Draft; categories: Category[]; sellers: Seller[]; products: Product[];
   history: History[]; preview: Preview | null; busy: boolean; dirty?: boolean;
@@ -24,6 +24,17 @@ type Props = { draft: Draft; categories: Category[]; sellers: Seller[]; products
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
 const empty: Payload = { menu: [], events: [], recommendations: [] };
+const excludedKinds = new Map([['menu', '메뉴'], ['event', '기획전'], ['recommendation', '추천 상품']]);
+const excludedReasons = new Map([
+  ['no_sellable_products', '판매 가능한 상품이 없습니다. 상품을 바꿔야 공개할 수 있습니다'],
+  ['invalid_hero_image', '고른 대표 사진을 쓸 수 없습니다. 사진을 다시 골라야 공개할 수 있습니다'],
+  ['not_started', '아직 시작 전입니다'], ['ended', '기간이 끝났습니다'],
+  ['not_sellable', '지금 판매할 수 없는 상품입니다. 빼야 공개할 수 있습니다'],
+  ['hidden', '숨긴 메뉴입니다'],
+  ['hidden_invalid_target', '숨긴 메뉴지만 연결 대상을 볼 수 없어 공개할 수 없습니다. 연결 대상을 바꾸거나 메뉴를 제거해 주세요'],
+  ['inactive_event', '연결한 기획전이 지금 고객에게 보이지 않습니다'],
+  ['invalid_target', '연결 대상을 볼 수 없습니다. 연결 대상을 바꿔야 공개할 수 있습니다'],
+]);
 
 function kstInput(iso: string) {
   const value = Date.parse(iso);
@@ -50,6 +61,11 @@ export function AdminHomeView({ draft, categories, sellers, products, history, p
   const productName = (id: string) => products.find((item) => item.productId === id)?.title ?? id;
   const isExcluded = (kind: string, id: string) =>
     preview?.excluded.some((entry) => entry.kind === kind && entry.id === id) ?? false;
+  const previewProductName = (id: string) => products.find((item) => item.productId === id)?.title ??
+    preview?.excluded.find((entry) => entry.kind === 'recommendation' && entry.id === id)?.title ?? id;
+  const excludedName = (kind: string, id: string) =>
+    (kind === 'menu' ? preview?.payload.menu.find((item) => item.id === id)?.label :
+      kind === 'event' ? preview?.payload.events.find((item) => item.id === id)?.title : previewProductName(id)) ?? id;
   const changeMenu = (index: number, patch: Partial<Menu>) =>
     onChange({ ...draft.payload, menu: menu.map((item, position) => position === index ? { ...item, ...patch } : item) });
   const changeEvent = (index: number, patch: Partial<Event>) =>
@@ -196,7 +212,8 @@ export function AdminHomeView({ draft, categories, sellers, products, history, p
         <button type="button" className="secondary-button" disabled={busy || dirty} onClick={onPreview}>미리보기</button>
         <button type="button" className="primary-button" disabled={busy || dirty} onClick={onPublish}>고객 화면에 공개</button>
         {onReload ? <button type="button" className="secondary-button" disabled={busy}
-          onClick={onReload}>서버 내용 다시 불러오기</button> : null}
+          onClick={() => { if (!dirty ||
+            window.confirm('저장하지 않은 편집이 사라집니다. 서버 내용을 다시 불러오시겠습니까?')) onReload(); }}>서버 내용 다시 불러오기</button> : null}
       </div>
       {preview ? <div aria-label="미리보기 결과"><h3>미리보기 결과</h3>
         <p>지금 고객에게 표시: 메뉴 {preview.payload.menu.filter((item) => !isExcluded('menu', item.id)).length}개 · 기획전 {preview.payload.events.filter((item) => !isExcluded('event', item.id)).length}개 · 추천 {preview.payload.recommendations.filter((id) => !isExcluded('recommendation', id)).length}개</p>
@@ -208,17 +225,22 @@ export function AdminHomeView({ draft, categories, sellers, products, history, p
           {item.title}{isExcluded('event', item.id) ? ' · 고객 화면 비노출' : ''}
         </li>)}</ul>
         <h4>추천 상품</h4><ol>{preview.payload.recommendations.map((id) => <li key={id}>
-          {productName(id)}{isExcluded('recommendation', id) ? ' · 고객 화면 비노출' : ''}
+          {previewProductName(id)}{isExcluded('recommendation', id) ? ' · 고객 화면 비노출' : ''}
         </li>)}</ol>
         {preview.excluded.length ? <ul>{preview.excluded.map((item) =>
-          <li key={`${item.kind}-${item.id}`}>{item.kind} {item.id}: {item.reason}</li>)}</ul> :
+          <li key={`${item.kind}-${item.id}`}>{`${excludedKinds.get(item.kind) ?? '항목'} · ${
+            excludedName(item.kind, item.id)}: ${excludedReasons.get(item.reason) ?? '고객에게 보이지 않는 항목입니다'}`}</li>)}</ul> :
           <p>현재 제외 대상이 없습니다</p>}</div> : null}
     </section>
     <section className="account-card profile-card" aria-labelledby="home-history-heading">
       <h2 id="home-history-heading">공개 이력</h2>
       {history.length ? <ul className="home-admin-products">{history.map((item) => <li key={item.id}>
         {new Date(item.publishedAt).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })} · {item.id}
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => onRestore(item.id)}>이 공개본으로 복구</button>
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+          if (window.confirm(dirty ?
+            '저장하지 않은 편집이 사라지고 고객 화면이 이 공개본으로 바뀝니다. 복구하시겠습니까?' :
+            '고객 화면이 이 공개본으로 바뀝니다. 복구하시겠습니까?')) onRestore(item.id);
+        }}>이 공개본으로 복구</button>
       </li>)}</ul> : <p>공개 이력이 없습니다</p>}
     </section>
   </div>;

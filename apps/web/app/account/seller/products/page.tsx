@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PrivateImage } from '../../private-image';
 
 type Category = { id: string; parentId: string | null; name: string };
@@ -20,7 +20,8 @@ type Draft = {
   options: { name: string; priceWon: number }[];
 };
 type EditDraft = Omit<Draft, 'options'> & { options: Option[] };
-type ViewProps = { categories: Category[]; products: Product[]; stock: Stock[]; busy: boolean;
+type Notice = { at: string; text: string };
+type ViewProps = { notice?: Notice; categories: Category[]; products: Product[]; stock: Stock[]; busy: boolean;
   saleStopRequests?: SaleStopRequest[]; onRequestSaleStop?: (productId: string, reason: string) => void;
   onCreate: (draft: Draft) => void;
   onCreateRevision: (product: Product) => void;
@@ -28,7 +29,7 @@ type ViewProps = { categories: Category[]; products: Product[]; stock: Stock[]; 
   onLoadDraft: (product: Product) => Promise<Draft>;
   onUpdate: (product: Product, draft: Draft) => void;
   onDelete: (product: Product) => void;
-  onUpload: (product: Product, file: File, purpose: DraftImage['purpose']) => void;
+  onUpload: (product: Product, file: File, purpose: DraftImage['purpose']) => Promise<boolean>;
   onLoadImages: (product: Product) => Promise<DraftImage[]>;
   onOrderImages: (product: Product, images: Pick<DraftImage, 'id' | 'purpose'>[]) => Promise<void>;
   onRemoveImage: (product: Product, imageId: string) => Promise<void>;
@@ -43,9 +44,15 @@ export function stockSaveFailureMessage(status: number): string {
     '재고 수량을 반영하지 못했습니다. 0 이상의 정수를 확인해 주세요';
 }
 
-function ProductDraftItem({ product, categories, busy, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete, onUpload,
+export function submitFailureMessage(reason?: string): string {
+  return reason === 'Exactly one primary image required' ?
+    '대표 사진이 정확히 1장이어야 합니다. 등록 사진 관리에서 사진 용도를 고치고 순서를 저장한 뒤 다시 요청해 주세요' :
+    '승인을 요청하지 못했습니다. 대표 사진과 옵션 등록 여부를 확인해 주세요';
+}
+
+function ProductDraftItem({ notice, product, categories, busy, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete, onUpload,
   onLoadImages, onOrderImages, onRemoveImage, onSubmitProposal, saleStopRequest, onRequestSaleStop }: {
-  product: Product; categories: Category[]; busy: boolean;
+  notice?: Notice; product: Product; categories: Category[]; busy: boolean;
   saleStopRequest?: SaleStopRequest; onRequestSaleStop?: ViewProps['onRequestSaleStop'];
   onCreateRevision: ViewProps['onCreateRevision']; onReopen?: ViewProps['onReopen'];
   onLoadDraft: ViewProps['onLoadDraft']; onUpdate: ViewProps['onUpdate']; onDelete: ViewProps['onDelete'];
@@ -54,6 +61,7 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
   onSubmitProposal: ViewProps['onSubmitProposal'];
 }) {
   const [file, setFile] = useState<File>();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [uploadPurpose, setUploadPurpose] = useState<DraftImage['purpose']>('thumbnail');
   const [preview, setPreview] = useState<string>();
   const [images, setImages] = useState<DraftImage[]>();
@@ -62,6 +70,15 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
   const [editing, setEditing] = useState<EditDraft>();
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState('');
+  const said = (area: string) => notice?.at === `${area}:${product.productId}` ?
+    <p role="status">{notice.text}</p> : null;
+  const statusLabel = product.status === 'draft' ? '초안' : product.status === 'pending' ? '승인 대기' :
+    product.status === 'approved' ? '판매 중' : product.status === 'rejected' ? '반려' : product.status;
+  async function uploadFile() {
+    if (!file || !await onUpload(product, file, uploadPurpose)) return;
+    setFile(undefined);
+    if (fileInput.current) fileInput.current.value = '';
+  }
   async function openEditor() {
     setEditLoading(true);
     setEditError('');
@@ -114,9 +131,9 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
     return () => URL.revokeObjectURL(url);
   }, [file]);
   return <li className="draft-product-item">
-    <strong>{product.title}</strong> · {saleStopRequest?.status === 'approved' ? '판매중지' :
-      product.status === 'draft' ? '초안' : product.status === 'pending' ? '승인 대기' :
-      product.status === 'approved' ? '판매 중' : product.status === 'rejected' ? '반려' : product.status}
+    <strong>{product.title}</strong> · {saleStopRequest?.status !== 'approved' ? statusLabel :
+      product.status === 'approved' ? '판매중지' : `판매중지 · 수정안 ${statusLabel}`}
+    {said('item')}
     {product.rejection ? <div className="draft-image-actions">
       {product.status === 'draft' ? null : <p>{product.isPublished ?
         `수정안이 반려되었습니다: ${product.rejection.title}` : '등록한 상품이 반려되었습니다'}</p>}
@@ -141,17 +158,20 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
         <textarea id={`sale-stop-reason-${product.productId}`} name="reason" required maxLength={500} rows={2} />
         <button type="submit" className="secondary-button" disabled={busy || !onRequestSaleStop}>판매중지 요청</button>
       </form> : null}
+    {said('sale-stop')}
     {product.status === 'approved' ? <div className="draft-image-actions">
       <p>수정안은 관리자 승인 전까지 고객에게 공개되지 않습니다.
         {saleStopRequest?.status === 'approved' ? ' 판매중지 상태는 유지됩니다' : ' 현재 판매 중인 상품은 그대로 유지됩니다'}</p>
       <button type="button" className="secondary-button" disabled={busy}
         onClick={() => onCreateRevision(product)}>상품 수정안 만들기</button>
+      {said('revision')}
     </div> : null}
     {product.status === 'draft' ? <div className="draft-image-actions">
-      <p>사진·재고·공개 이력이 없는 초안만 삭제할 수 있습니다</p>
+      {product.isPublished ? null : <><p>사진·재고·공개 이력이 없는 초안만 삭제할 수 있습니다</p>
       <button type="button" className="secondary-button" disabled={busy}
         onClick={() => { if (window.confirm('이 상품 초안을 영구 삭제하시겠습니까?')) onDelete(product); }}>
-        초안 삭제</button>
+        초안 삭제</button></>}
+      {said('delete')}
       <button type="button" className="secondary-button" disabled={busy || editLoading}
         onClick={() => editing ? setEditing(undefined) : void openEditor()}>
         {editing ? '수정 취소' : '초안 수정'}
@@ -205,6 +225,7 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
           onClick={() => setEditing({ ...editing, options: [...editing.options, { name: '', priceWon: '' }] })}>
           옵션 추가</button>
         <button type="submit" className="primary-button" disabled={busy}>수정 저장</button>
+        {said('edit')}
       </form> : null}
       <label htmlFor={`photo-purpose-${product.revisionId}`}>사진 용도</label>
       <select id={`photo-purpose-${product.revisionId}`} value={uploadPurpose}
@@ -212,12 +233,13 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
         <option value="thumbnail">대표 사진</option><option value="detail">상세 사진</option>
       </select>
       <label htmlFor={`photo-${product.revisionId}`}>상품 사진(PNG·JPEG·WebP, 최대 5MB)</label>
-      <input id={`photo-${product.revisionId}`} type="file" accept="image/png,image/jpeg,image/webp"
-        onChange={(event) => setFile(event.currentTarget.files?.[0])} />
+      <input ref={fileInput} id={`photo-${product.revisionId}`} type="file" accept="image/png,image/jpeg,image/webp"
+        disabled={busy} onChange={(event) => setFile(event.currentTarget.files?.[0])} />
       {preview ? <img src={preview} alt="선택한 사진의 로컬 미리보기" className="draft-image-preview" /> : null}
       <p>미리보기는 선택한 기기에서만 보입니다. 업로드한 사진도 승인 전에는 고객에게 공개되지 않습니다</p>
       <button type="button" className="secondary-button" disabled={busy || !file}
-        onClick={() => { if (file) onUpload(product, file, uploadPurpose); }}>사진 업로드</button>
+        onClick={() => void uploadFile()}>사진 업로드</button>
+      {said('upload')}
       <p>대표 사진 1장을 지정하고 순서를 저장해 주세요. 등록된 사진은 승인 전 비공개입니다</p>
       <button type="button" className="secondary-button" disabled={busy || imageBusy}
         onClick={() => void loadImages()}>등록 사진 관리</button>
@@ -248,17 +270,20 @@ function ProductDraftItem({ product, categories, busy, onCreateRevision, onReope
         </ol>}
         <button type="button" className="secondary-button" disabled={busy || imageBusy || images.length === 0}
           onClick={() => void saveImages()}>사진 순서 저장</button>
+        {said('images')}
       </div> : null}
       <button type="button" className="secondary-button" disabled={busy}
         onClick={() => onSubmitProposal(product)}>승인 요청</button>
+      {said('submit')}
     </div> : null}
   </li>;
 }
 
-export function SellerProductView({ categories, products, stock = [], busy, onCreate, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete,
+export function SellerProductView({ notice, categories, products, stock = [], busy, onCreate, onCreateRevision, onReopen, onLoadDraft, onUpdate, onDelete,
   onUpload, onLoadImages, onOrderImages, onRemoveImage, onSubmitProposal, onSetStock,
   saleStopRequests = [], onRequestSaleStop }: ViewProps) {
   const [options, setOptions] = useState<Option[]>([{ name: '', priceWon: '' }]);
+  const said = (at: string) => notice?.at === at ? <p role="status">{notice.text}</p> : null;
   const majors = categories.filter((item) => item.parentId === null);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -312,11 +337,13 @@ export function SellerProductView({ categories, products, stock = [], busy, onCr
           onClick={() => setOptions([...options, { name: '', priceWon: '' }])}>옵션 추가</button>
         <button className="primary-button" type="submit" disabled={busy || !categories.some((item) => item.parentId)}>초안 저장</button>
       </form>
+      {said('create')}
     </section>
     <section className="account-card profile-card" aria-labelledby="product-list-title">
       <h2 id="product-list-title">내 상품 초안</h2>
+      {said('products')}
       {products.length === 0 ? <p>아직 등록한 초안이 없습니다</p> : <ul className="catalog-list">
-        {products.map((item) => <ProductDraftItem key={`${item.revisionId}-${item.status}`} product={item} categories={categories} busy={busy}
+        {products.map((item) => <ProductDraftItem key={`${item.revisionId}-${item.status}`} notice={notice} product={item} categories={categories} busy={busy}
           saleStopRequest={saleStopRequests.find((request) => request.productId === item.productId)}
           onRequestSaleStop={onRequestSaleStop}
           onCreateRevision={onCreateRevision} onReopen={onReopen}
@@ -345,6 +372,7 @@ export function SellerProductView({ categories, products, stock = [], busy, onCr
               step="1" required defaultValue={item.onHand} />
             <button type="submit" className="secondary-button" disabled={busy}>수량 적용</button>
           </form>
+          {said(`stock:${item.optionId}`)}
         </li>)}
       </ul>}
     </section>
@@ -358,7 +386,7 @@ export default function SellerProductsPage() {
   const [stock, setStock] = useState<Stock[]>([]);
   const [saleStopRequests, setSaleStopRequests] = useState<SaleStopRequest[]>([]);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<Notice>();
 
   async function reload(signal?: AbortSignal) {
     if (!apiOrigin) throw new Error('API origin unavailable');
@@ -396,18 +424,18 @@ export default function SellerProductsPage() {
   async function create(draft: Draft) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products`, {
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(draft),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('초안을 저장하지 못했습니다. 입력값을 확인해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: 'create', text: '초안을 저장하지 못했습니다. 입력값을 확인해 주세요' }); return; }
       await reload();
-      setMessage('초안을 저장했습니다. 아직 고객에게 공개되지 않습니다');
+      setNotice({ at: 'create', text: '초안을 저장했습니다. 아직 고객에게 공개되지 않습니다' });
     } catch {
-      setMessage('서버에 연결할 수 없습니다');
+      setNotice({ at: 'create', text: '서버에 연결할 수 없습니다' });
     } finally {
       setBusy(false);
     }
@@ -416,23 +444,23 @@ export default function SellerProductsPage() {
   async function createRevision(product: Product) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions`, {
         method: 'POST', credentials: 'include',
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('수정안을 만들지 못했습니다. 기존 수정안이 있는지 확인해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: `revision:${product.productId}`, text: '수정안을 만들지 못했습니다. 기존 수정안이 있는지 확인해 주세요' }); return; }
       await reload();
-      setMessage('비공개 수정안을 만들었습니다. 관리자 승인 전에는 기존 상품이 계속 판매됩니다');
-    } catch { setMessage('수정안 생성 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `item:${product.productId}`, text: '비공개 수정안을 만들었습니다. 관리자 승인 전에는 기존 상품이 계속 판매됩니다' });
+    } catch { setNotice({ at: `revision:${product.productId}`, text: '수정안 생성 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
   async function reopenRejected(product: Product) {
     if (!apiOrigin || busy || !product.rejection) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.rejection.revisionId}/reopen`, {
         method: 'POST', credentials: 'include',
@@ -440,13 +468,13 @@ export default function SellerProductsPage() {
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
       if (response.status === 409) {
         await reload();
-        setMessage('상품 상태가 바뀌어 목록을 새로 불러왔습니다. 다시 확인해 주세요');
+        setNotice({ at: `item:${product.productId}`, text: '상품 상태가 바뀌어 목록을 새로 불러왔습니다. 다시 확인해 주세요' });
         return;
       }
-      if (!response.ok) { setMessage('반려된 내용을 초안으로 되돌리지 못했습니다. 잠시 뒤 다시 시도해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: `item:${product.productId}`, text: '반려된 내용을 초안으로 되돌리지 못했습니다. 잠시 뒤 다시 시도해 주세요' }); return; }
       await reload();
-      setMessage('반려된 내용을 초안으로 되돌렸습니다. 고친 뒤 승인 요청을 다시 눌러 주세요');
-    } catch { setMessage('상품 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `item:${product.productId}`, text: '반려된 내용을 초안으로 되돌렸습니다. 고친 뒤 승인 요청을 다시 눌러 주세요' });
+    } catch { setNotice({ at: `item:${product.productId}`, text: '상품 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
@@ -462,51 +490,52 @@ export default function SellerProductsPage() {
   async function updateDraft(product: Product, draft: Draft) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}`,
         { method: 'PATCH', credentials: 'include', headers: { 'content-type': 'application/json' },
           body: JSON.stringify(draft) });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('초안을 수정하지 못했습니다. 입력값 또는 옵션의 재고 이력을 확인해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: `edit:${product.productId}`, text: '초안을 수정하지 못했습니다. 입력값 또는 옵션의 재고 이력을 확인해 주세요' }); return; }
       await reload();
-      setMessage('상품 초안을 수정했습니다. 관리자 승인 전에는 고객에게 공개되지 않습니다');
-    } catch { setMessage('초안 수정 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `edit:${product.productId}`, text: '상품 초안을 수정했습니다. 관리자 승인 전에는 고객에게 공개되지 않습니다' });
+    } catch { setNotice({ at: `edit:${product.productId}`, text: '초안 수정 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
   async function removeDraft(product: Product) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}`,
         { method: 'DELETE', credentials: 'include' });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('초안을 삭제하지 못했습니다. 사진·재고·제출 또는 공개 이력을 확인해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: `delete:${product.productId}`, text: '초안을 삭제하지 못했습니다. 사진·재고·제출 또는 공개 이력을 확인해 주세요' }); return; }
       await reload();
-      setMessage('상품 초안을 삭제했습니다');
-    } catch { setMessage('초안 삭제 서버에 연결할 수 없습니다'); }
+      setNotice({ at: 'products', text: '상품 초안을 삭제했습니다' });
+    } catch { setNotice({ at: `delete:${product.productId}`, text: '초안 삭제 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
-  async function upload(product: Product, file: File, purpose: DraftImage['purpose']) {
-    if (!apiOrigin || busy) return;
+  async function upload(product: Product, file: File, purpose: DraftImage['purpose']): Promise<boolean> {
+    if (!apiOrigin || busy) return false;
     if (file.size > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setMessage('PNG·JPEG·WebP 사진을 5MB 이하로 선택해 주세요');
-      return;
+      setNotice({ at: `upload:${product.productId}`, text: 'PNG·JPEG·WebP 사진을 5MB 이하로 선택해 주세요' });
+      return false;
     }
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}/images`, {
         method: 'POST', credentials: 'include',
         headers: { 'content-type': file.type, 'x-image-purpose': purpose }, body: file,
       });
-      if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('사진을 저장하지 못했습니다. 개발용 업로드 환경과 파일 형식을 확인해 주세요'); return; }
-      setMessage('사진을 비공개로 저장했습니다. 등록 사진 관리를 다시 열어 순서와 용도를 확인해 주세요');
-    } catch { setMessage('사진 저장 서버에 연결할 수 없습니다'); }
+      if (response.status === 401 || response.status === 403) { setState('unauthorized'); return false; }
+      if (!response.ok) { setNotice({ at: `upload:${product.productId}`, text: '사진을 저장하지 못했습니다. 개발용 업로드 환경과 파일 형식을 확인해 주세요' }); return false; }
+      setNotice({ at: `upload:${product.productId}`, text: '사진을 비공개로 저장했습니다. 등록 사진 관리를 다시 열어 순서와 용도를 확인해 주세요' });
+      return true;
+    } catch { setNotice({ at: `upload:${product.productId}`, text: '사진 저장 서버에 연결할 수 없습니다' }); return false; }
     finally { setBusy(false); }
   }
 
@@ -522,7 +551,7 @@ export default function SellerProductsPage() {
   async function orderImages(product: Product, images: Pick<DraftImage, 'id' | 'purpose'>[]) {
     if (!apiOrigin || busy) throw new Error('API unavailable');
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}/images/order`, {
         method: 'PATCH', credentials: 'include', headers: { 'content-type': 'application/json' },
@@ -530,74 +559,78 @@ export default function SellerProductsPage() {
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); throw new Error('Unauthorized'); }
       if (!response.ok) throw new Error('Image order unavailable');
-      setMessage('사진의 용도와 순서를 저장했습니다. 승인 전에는 고객에게 공개되지 않습니다');
+      setNotice({ at: `images:${product.productId}`, text: '사진의 용도와 순서를 저장했습니다. 승인 전에는 고객에게 공개되지 않습니다' });
     } finally { setBusy(false); }
   }
 
   async function removeImage(product: Product, imageId: string) {
     if (!apiOrigin || busy) throw new Error('API unavailable');
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}/images/${imageId}`,
         { method: 'DELETE', credentials: 'include' });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); throw new Error('Unauthorized'); }
       if (!response.ok) throw new Error('Image removal unavailable');
       const result = await response.json() as { status: 'deleted' | 'cleanup_pending' };
-      setMessage(result.status === 'cleanup_pending' ?
+      setNotice({ at: `images:${product.productId}`, text: result.status === 'cleanup_pending' ?
         '사진은 목록에서 제거됐지만 파일 정리가 보류됐습니다. 운영자 확인이 필요합니다' :
-        '비공개 사진을 제거했습니다');
+        '비공개 사진을 제거했습니다' });
     } finally { setBusy(false); }
   }
 
   async function submitProposal(product: Product) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${product.productId}/revisions/${product.revisionId}/submit`, {
         method: 'POST', credentials: 'include',
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('승인을 요청하지 못했습니다. 대표 사진과 옵션 등록 여부를 확인해 주세요'); return; }
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null) as { reason?: string } | null;
+        setNotice({ at: `submit:${product.productId}`, text: submitFailureMessage(failure?.reason) });
+        return;
+      }
       await reload();
-      setMessage('관리자 승인을 요청했습니다. 아직 고객에게 공개되지 않습니다');
-    } catch { setMessage('승인 요청 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `item:${product.productId}`, text: '관리자 승인을 요청했습니다. 아직 고객에게 공개되지 않습니다' });
+    } catch { setNotice({ at: `submit:${product.productId}`, text: '승인 요청 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
   async function updateStock(optionId: string, quantity: number) {
     if (!apiOrigin || busy) return;
     setBusy(true);
-    setMessage('');
+    setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/options/${optionId}/stock`, {
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ quantity }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage(stockSaveFailureMessage(response.status)); return; }
+      if (!response.ok) { setNotice({ at: `stock:${optionId}`, text: stockSaveFailureMessage(response.status) }); return; }
       const result = await response.json() as { requestId: string | null };
       await reload();
-      setMessage(result.requestId ? '재고 증가를 관리자에게 요청했습니다. 구매 가능 수량은 승인 전 그대로입니다' :
-        '입력한 수량을 반영했습니다. 품절·감소는 즉시 적용됩니다');
-    } catch { setMessage('재고 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `stock:${optionId}`, text: result.requestId ? '재고 증가를 관리자에게 요청했습니다. 구매 가능 수량은 승인 전 그대로입니다' :
+        '입력한 수량을 반영했습니다. 품절·감소는 즉시 적용됩니다' });
+    } catch { setNotice({ at: `stock:${optionId}`, text: '재고 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
   async function requestSaleStop(productId: string, reason: string) {
     if (!apiOrigin || busy) return;
-    setBusy(true); setMessage('');
+    setBusy(true); setNotice(undefined);
     try {
       const response = await fetch(`${apiOrigin}/catalog/seller/products/${productId}/sale-stop-requests`, {
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ reason }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (!response.ok) { setMessage('판매중지를 요청하지 못했습니다. 사유와 기존 요청 상태를 확인해 주세요'); return; }
+      if (!response.ok) { setNotice({ at: `sale-stop:${productId}`, text: '판매중지를 요청하지 못했습니다. 사유와 기존 요청 상태를 확인해 주세요' }); return; }
       await reload();
-      setMessage('판매중지를 요청했습니다. 관리자 승인 전에는 판매가 유지됩니다');
-    } catch { setMessage('판매중지 요청 서버에 연결할 수 없습니다'); }
+      setNotice({ at: `sale-stop:${productId}`, text: '판매중지를 요청했습니다. 관리자 승인 전에는 판매가 유지됩니다' });
+    } catch { setNotice({ at: `sale-stop:${productId}`, text: '판매중지 요청 서버에 연결할 수 없습니다' }); }
     finally { setBusy(false); }
   }
 
@@ -607,12 +640,12 @@ export default function SellerProductsPage() {
     {state === 'loading' ? <p role="status">판매자 권한 확인 중</p> : null}
     {state === 'unauthorized' ? <p role="alert">판매자 로그인 후 이용할 수 있습니다</p> : null}
     {state === 'unavailable' ? <p role="alert">상품 정보를 불러올 수 없습니다</p> : null}
-    {state === 'ready' ? <><SellerProductView categories={categories} products={products} stock={stock} busy={busy}
+    {state === 'ready' ? <SellerProductView notice={notice} categories={categories} products={products} stock={stock} busy={busy}
       saleStopRequests={saleStopRequests} onRequestSaleStop={requestSaleStop}
       onCreate={create} onCreateRevision={createRevision} onReopen={reopenRejected} onLoadDraft={loadDraft} onUpdate={updateDraft} onDelete={removeDraft}
       onUpload={upload} onLoadImages={loadImages} onOrderImages={orderImages}
       onRemoveImage={removeImage}
       onSubmitProposal={submitProposal} onSetStock={updateStock} />
-      {message ? <p role="status">{message}</p> : null}</> : null}
+      : null}
   </main>;
 }

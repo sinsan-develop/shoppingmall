@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import SellerProductsPage, { SellerProductView } from '../app/account/seller/products/page.tsx';
+import SellerProductsPage, { SellerProductView, submitFailureMessage } from '../app/account/seller/products/page.tsx';
 
 test('seller product page shows no private product before role check', () => {
   const html = renderToStaticMarkup(createElement(SellerProductsPage));
@@ -156,4 +156,64 @@ test('a reopened draft keeps the reason visible while it is being fixed', () => 
   // 제출 전 편집 내용이 반려 뒤 되돌린 초안에 다시 나타나지 않게 상태가 바뀌면 새로 그린다.
   assert.match(readFileSync(new URL('../app/account/seller/products/page.tsx', import.meta.url), 'utf8'),
     /key=\{`\$\{item\.revisionId\}-\$\{item\.status\}`\}/);
+});
+
+const draftProduct = { productId: 'product', revisionId: 'revision', title: '고추', status: 'draft' };
+const noticeView = (notice, extra = {}) => renderToStaticMarkup(createElement(SellerProductView, {
+  categories: [], products: [draftProduct, { ...draftProduct, productId: 'other', revisionId: 'other', title: '마늘' }],
+  stock: [{ optionId: 'option', productId: 'product', title: '고추', optionName: '500g', onHand: 1, sellable: 1,
+    pendingRequestId: null }],
+  busy: false, onCreate: () => {}, onUpload: async () => true, onSubmitProposal: () => {}, onSetStock: () => {},
+  notice, ...extra }));
+
+test('each result is announced once beside the button that was pressed', () => {
+  for (const [at, place] of Object.entries({
+    create: /초안 저장<\/button><\/form><p role="status">처리 결과<\/p>/,
+    products: /내 상품 초안<\/h2><p role="status">처리 결과<\/p>/,
+    'item:product': /<strong>고추<\/strong> · 초안<p role="status">처리 결과<\/p>/,
+    'delete:product': /초안 삭제<\/button><p role="status">처리 결과<\/p>/,
+    'upload:other': /마늘.*사진 업로드<\/button><p role="status">처리 결과<\/p>/s,
+    'submit:product': /승인 요청<\/button><p role="status">처리 결과<\/p>/,
+    'stock:option': /수량 적용<\/button><\/form><p role="status">처리 결과<\/p>/,
+  })) {
+    const html = noticeView({ at, text: '처리 결과' });
+    assert.match(html, place, at);
+    assert.equal(html.split('처리 결과').length, 2, at);
+  }
+  const approved = { products: [{ ...draftProduct, status: 'approved' }] };
+  assert.match(noticeView({ at: 'sale-stop:product', text: '처리 결과' }, approved),
+    /판매중지 요청<\/button><\/form><p role="status">처리 결과<\/p>/);
+  assert.match(noticeView({ at: 'revision:product', text: '처리 결과' }, approved),
+    /상품 수정안 만들기<\/button><p role="status">처리 결과<\/p>/);
+  const source = readFileSync(new URL('../app/account/seller/products/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /\{said\('edit'\)\}/);
+  assert.match(source, /\{said\('images'\)\}/);
+});
+
+test('a stored photo clears the chosen file so it is not uploaded twice', () => {
+  const source = readFileSync(new URL('../app/account/seller/products/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /if \(!file \|\| !await onUpload\(product, file, uploadPurpose\)\) return;\s+setFile\(undefined\);\s+if \(fileInput\.current\) fileInput\.current\.value = '';/);
+  // 올리는 동안 다음 사진을 고르면 완료 뒤 함께 비워지므로 그동안은 고를 수 없다.
+  assert.match(noticeView(undefined, { busy: true }), /<input[^>]*type="file"[^>]*disabled=""/);
+  assert.doesNotMatch(noticeView(undefined), /<input[^>]*type="file"[^>]*disabled=""/);
+});
+
+test('a sale-stopped product still shows the state of its change', () => {
+  const stop = { saleStopRequests: [{ id: 's', productId: 'product', status: 'approved', reason: '중단' }] };
+  for (const [status, label] of [['draft', '초안'], ['pending', '승인 대기']])
+    assert.match(noticeView(undefined, { ...stop, products: [{ ...draftProduct, status, isPublished: true }] }),
+      new RegExp(`· 판매중지 · 수정안 ${label}`));
+  assert.doesNotMatch(noticeView(undefined, { ...stop, products: [{ ...draftProduct, status: 'approved', isPublished: true }] }),
+    /· 수정안/);
+});
+
+test('a change to a published product offers no delete that always fails', () => {
+  const html = noticeView(undefined, { products: [{ ...draftProduct, isPublished: true }] });
+  assert.doesNotMatch(html, /초안 삭제|초안만 삭제할 수 있습니다/);
+  assert.match(html, /초안 수정/);
+});
+
+test('a refused proposal says when the primary photo count is the cause', () => {
+  assert.match(submitFailureMessage('Exactly one primary image required'), /대표 사진이 정확히 1장/);
+  assert.equal(submitFailureMessage(undefined), '승인을 요청하지 못했습니다. 대표 사진과 옵션 등록 여부를 확인해 주세요');
 });

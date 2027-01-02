@@ -282,3 +282,23 @@ test('confirmed question ends its retry intent; a new identical question receive
   await api.askQuestion(key1, '같은 문의'); await api.askQuestion(key1, '같은 문의');
   assert.deepEqual(requests.map(r => r.key), [key1, key2]);
 });
+test('비밀번호가 틀린 로그인은 만료가 아니라 확인할 칸을 알리고, 그 밖의 만료 안내는 그대로다', async t => {
+  const { base } = await serve(t, (_req, res) => json(res, { status: 'invalid_credentials' }, 401));
+  const api = client(base); let expired = 0; api.onSessionExpired = () => { expired++; };
+  await assert.rejects(api.login('qa@example.test', 'wrong'), e => e.code === 'unauthorized' && e.status === 401 &&
+    e.message === '이메일과 비밀번호를 확인해 주세요.');
+  assert.equal(expired, 0);
+  await assert.rejects(api.me(), e => e.message.includes('로그인이 만료'));
+  assert.equal(expired, 1);
+});
+test('서버가 알려 준 거절 까닭만 우리말로 바꾸고 모르는 까닭은 기존 안내를 쓴다', async t => {
+  let reason;
+  const { base } = await serve(t, (_req, res) => json(res, { status: 'conflict', reason }, 409));
+  const api = client(base);
+  for (const [value, expected] of [['Pending order exists', '결제를 기다리는 주문'], ['Active reservation exists', '이미 예약한 재고'],
+    ['Shipping unavailable', '배송할 수 없습니다'], ['Reservation cancelled', '예약이 취소되어'],
+    ['Shipment already shipped', '이미 출고된'], ['Unknown internal', '다시 조회해 주세요'], [undefined, '다시 조회해 주세요']]) {
+    reason = value;
+    await assert.rejects(api.cart(), e => e.code === 'conflict' && e.message.includes(expected) && !e.message.includes('internal'), String(value));
+  }
+});

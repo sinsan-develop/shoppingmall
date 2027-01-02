@@ -29,6 +29,14 @@ export function createEvidenceUploadKeys(nextKey: () => string) {
   } };
 }
 
+export function evidenceFailure(status: number): string {
+  if (status === 503) return '비공개 이미지 저장소를 사용할 수 없습니다';
+  if (status === 409) return '증빙 장수 또는 동일 요청키 충돌을 확인해 주세요';
+  if (status === 400) return '사진을 읽을 수 없습니다. 파일이 깨졌거나 지원하지 않는 사진입니다. 다른 사진을 골라 주세요';
+  if (status === 413) return '사진이 너무 큽니다. 크기를 줄이거나 다른 사진을 골라 주세요';
+  return '등록 결과를 확인하지 못했습니다. 같은 파일로 다시 시도해 주세요';
+}
+
 export function CustomerClaimLine({ orderId,shipmentOrderId,status,line,onCreated }: {
   orderId: string; shipmentOrderId: string; status: string; line: Line;
   onCreated: () => void;
@@ -65,7 +73,8 @@ export function CustomerClaimLine({ orderId,shipmentOrderId,status,line,onCreate
     } catch { setMessage('접수 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요'); }
     finally { setBusy(false); }
   }
-  if (status !== 'SHIPPED' || line.claimAvailableQuantity <= 0) return null;
+  if (status !== 'SHIPPED') return null;
+  if (line.claimAvailableQuantity <= 0) return message ? <p role="status">{message}</p> : null;
   return <section className="account-card profile-card" aria-label={`${line.productName} 클레임`}>
     <h4>{line.productName} · {line.optionName}</h4>
     <p>결제 후 출고된 품목만 신청할 수 있습니다. 상품 판매자가 답변하고 관리자가 결정합니다.</p>
@@ -224,9 +233,7 @@ export function CustomerClaimsPanel({ refresh }: { refresh: number }) {
         method: 'POST',credentials: 'include',headers: {
           'content-type': file.type,'idempotency-key': key },body: file,
       });
-      if (response.status === 503) { setMessage('비공개 이미지 저장소를 사용할 수 없습니다'); return; }
-      if (response.status === 409) { setMessage('증빙 장수 또는 동일 요청키 충돌을 확인해 주세요'); return; }
-      if (!response.ok) { setMessage('등록 결과를 확인하지 못했습니다. 같은 파일로 다시 시도해 주세요'); return; }
+      if (!response.ok) { setMessage(evidenceFailure(response.status)); return; }
       form.reset();
       try { await loadDetail(selected.id); }
       catch { setMessage('증빙은 저장됐지만 목록을 새로고침하지 못했습니다'); return; }

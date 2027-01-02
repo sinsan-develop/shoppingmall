@@ -67,6 +67,7 @@ test('admin may create, version, issue and stop one campaign while role and Orig
     assert.equal(listedCampaign.directIssuedCount, 0);
     assert.equal(listedCampaign.activeUseCount, 0);
     assert.equal(listedCampaign.startsAt, campaign.startsAt);
+    assert.deepEqual(listedCampaign.codes, [{ code, version: 1 }]);
 
     const issueKey = randomUUID();
     const grantsPath = `${path}/${first.id}/grants`;
@@ -95,7 +96,20 @@ test('admin may create, version, issue and stop one campaign while role and Orig
     assert.notEqual(second.versionId, first.versionId);
     assert.equal((await pool.query('SELECT version_id FROM promotion_grants WHERE id=$1', [grant.id])).rows[0].version_id,
       first.versionId);
-    assert.equal((await post(`${path}/${first.id}/versions`, { ...campaign, code })).status, 409);
+    const duplicateCode = await post(`${path}/${first.id}/versions`, { ...campaign, code });
+    assert.equal(duplicateCode.status, 409);
+    assert.deepEqual(await duplicateCode.json(), { status: 'promotion_conflict', reason: 'Promotion code exists' });
+    const versioned = (await (await fetch(path, { headers: { cookie: admin } })).json())
+      .find((item) => item.id === first.id);
+    assert.deepEqual(versioned.codes, [{ code, version: 1 }, { code: `${code}V2`, version: 2 }]);
+    const roomy = await (await post(path, { ...campaign, title: `QA-${runId}-roomy`, directIssueLimit: 3,
+      code: null })).json();
+    const grantRoomy = () => post(`${path}/${roomy.id}/grants`, { accountId: customerId, reason: 'QA repeat' },
+      admin, origin, randomUUID());
+    assert.equal((await grantRoomy()).status, 201);
+    const repeated = await grantRoomy();
+    assert.equal(repeated.status, 409);
+    assert.deepEqual(await repeated.json(), { status: 'promotion_conflict', reason: 'Promotion already granted' });
     assert.equal((await post(`${path}/${first.id}/stop`, { reason: 'QA end' })).status, 201);
     assert.equal((await post(grantsPath, { accountId: customerId, reason: 'late issue' }, admin,
       origin, randomUUID())).status, 409);
@@ -106,7 +120,8 @@ test('admin may create, version, issue and stop one campaign while role and Orig
     const actions = (await pool.query("SELECT action FROM audit_events WHERE actor_account_id=$1 AND action LIKE 'promotion.%' ORDER BY occurred_at,id",
       [adminId])).rows.map((row) => row.action);
     assert.deepEqual(actions, ['promotion.campaign_created', 'promotion.grant_issued',
-      'promotion.version_created', 'promotion.campaign_stopped']);
+      'promotion.version_created', 'promotion.campaign_created', 'promotion.grant_issued',
+      'promotion.campaign_stopped']);
   } finally {
     if (app) await app.close();
     if (seeded) {

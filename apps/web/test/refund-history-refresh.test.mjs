@@ -45,5 +45,5 @@ test('invalidated failures are silent; current authorization failure remains vis
       assert.equal(options.credentials, 'include'); assert.equal(options.cache, 'no-store');
       return Response.json({}, { status: 403 });
     });
-  assert.deepEqual(writes, ['구매자 역할로 로그인해 주세요']);
+  assert.deepEqual(writes, ['로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요']);
 });

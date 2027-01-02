@@ -116,11 +116,16 @@ test('checkout reservation HTTP enforces customer ownership, idempotency and adm
     assert.equal(discoveredHold.id, hold.id);
     assert.equal(discoveredHold.expiresAt, hold.expiresAt);
     assert.equal(discoveredHold.quote.totalWon, 26000);
+    assert.deepEqual([hold.pendingOrderId, discoveredHold.pendingOrderId], [null, null]);
     const cartItem = `${base}/customer/cart/items/${ids.option}`;
-    assert.equal((await fetch(cartItem, { method: 'DELETE', headers: { cookie: customer, origin } })).status, 409);
-    assert.equal((await fetch(cartItem, { method: 'PUT', headers: {
-      cookie: customer, origin, 'content-type': 'application/json' }, body: JSON.stringify({ quantity: 1 }),
-    })).status, 409);
+    for (const blocked of [
+      await fetch(cartItem, { method: 'DELETE', headers: { cookie: customer, origin } }),
+      await fetch(cartItem, { method: 'PUT', headers: {
+        cookie: customer, origin, 'content-type': 'application/json' }, body: JSON.stringify({ quantity: 1 }) }),
+    ]) {
+      assert.equal(blocked.status, 409);
+      assert.equal((await blocked.json()).reason, 'Active reservation exists');
+    }
     assert.equal((await (await start(customer, key)).json()).id, hold.id);
     assert.equal((await start(customer, randomUUID())).status, 409);
     const item = `${url}/${hold.id}`;
@@ -142,6 +147,10 @@ test('checkout reservation HTTP enforces customer ownership, idempotency and adm
     const cancelled = await cancel(admin, 'QA 출고 불가');
     assert.equal(cancelled.status, 201);
     assert.equal((await cancelled.json()).status, 'CANCELLED');
+    const cancelledAgain = await cancel(admin, 'QA 다른 사유');
+    assert.equal(cancelledAgain.status, 409);
+    assert.deepEqual(await cancelledAgain.json(),
+      { status: 'reservation_conflict', reason: 'Reservation already ended' });
     assert.equal((await fetch(activeUrl, { headers: { cookie: customerElsewhere } })).status, 404);
     const own = await (await fetch(item, { headers: { cookie: customer } })).json();
     assert.equal(own.status, 'CANCELLED');

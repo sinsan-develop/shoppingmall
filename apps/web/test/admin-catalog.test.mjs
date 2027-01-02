@@ -23,6 +23,8 @@ test('admin view separates product major/minor and seller category/seller regist
   }
   // 공동출고 담당 지정과 프로모션 대상에 적는 번호를 여기서 확인한다
   assert.match(html.replaceAll('<!-- -->', ''), /판매자 번호 seller-1/);
+  assert.match(html, /상품은 판매자 화면에서 등록합니다/);
+  assert.doesNotMatch(html, /다음 단계에서 연결/);
   assert.match(html, /<select[^>]+name="parentId"/);
   assert.match(html, /<select[^>]+name="categoryId"/);
 });

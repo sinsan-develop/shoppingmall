@@ -58,7 +58,8 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       await client.query(`INSERT INTO product_publications
         (product_id,revision_id,published_by_account_id) VALUES ($1,$2,$3)`,
       [product, revision, fulfillmentAccount]);
-      const makeShipment = async (owner, status, quantity = 1, preRefundQuantity = 0) => {
+      const makeShipment = async (owner, status, quantity = 1, preRefundQuantity = 0,
+        correctedByAdmin = false) => {
         const address = (await client.query(`INSERT INTO customer_addresses
           (account_id,label,recipient_name,phone,postal_code,line1)
           VALUES ($1,'시험','가상고객','01000000000','12345','가상 주소') RETURNING id`,
@@ -121,17 +122,18 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
             now()-interval '40 minutes',now()-interval '30 minutes',now()-interval '30 minutes')`,
         [shipmentId, fulfillmentSeller]);
         const shippedEventId = (await client.query(`INSERT INTO shipment_fulfillment_events
-          (shipment_order_id,action,from_status,to_status,actor_account_id,actor_role,
+          (shipment_order_id,from_status,to_status,actor_account_id,
            actor_seller_id,before_snapshot,after_snapshot,idempotency_scope,idempotency_key,
-           request_fingerprint)
-          VALUES ($1,'MARK_SHIPPED','PACKING','SHIPPED',$2,'seller',$3,
-            $4::jsonb,$5::jsonb,$8,$6,$7) RETURNING id`, [shipmentId, fulfillmentAccount,
-          fulfillmentSeller,
+           request_fingerprint,action,actor_role,reason,customer_message)
+          VALUES ($1,'PACKING','SHIPPED',$2,$3,
+            $4::jsonb,$5::jsonb,$8,$6,$7,$9,$10,$11,$11) RETURNING id`, [shipmentId, fulfillmentAccount,
+          correctedByAdmin ? null : fulfillmentSeller,
           JSON.stringify({ status: 'PACKING', expectedShipDate: '2026-10-10',
             carrierCode: null, trackingNumber: null }),
           JSON.stringify({ status: 'SHIPPED', expectedShipDate: '2026-10-10',
             carrierCode: 'hanjin', trackingNumber: 'QA123456' }), randomUUID(), fingerprint,
-          fulfillmentAccount])).rows[0].id;
+          fulfillmentAccount, correctedByAdmin ? 'ADMIN_CORRECT' : 'MARK_SHIPPED',
+          correctedByAdmin ? 'admin' : 'seller', correctedByAdmin ? '출고 정정' : null])).rows[0].id;
         return { orderId, shipmentId, shippedEventId };
       };
       const ready = await makeShipment(customer, 'READY');
@@ -554,6 +556,22 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.deepEqual((await client.query(`SELECT author_role,body FROM support_claim_messages
         WHERE claim_id=$1 ORDER BY message_seq`, [claim.id])).rows,
       [{ author_role: 'customer', body: claimInput.reason }]);
+      await client.query('SAVEPOINT admin_corrected');
+      const corrected = await makeShipment(customer, 'SHIPPED', 1, 0, true);
+      const correctedConfirmation = await support.createPurchaseConfirmation(client, {
+        customerAccountId: customer, orderId: corrected.orderId,
+        shipmentOrderId: corrected.shipmentId, optionId: option, idempotencyKey: randomUUID() });
+      assert.equal((await client.query(`SELECT shipped_event_id FROM support_purchase_confirmations
+        WHERE id=$1`, [correctedConfirmation.id])).rows[0].shipped_event_id, corrected.shippedEventId);
+      assert.equal((await claims.createClaim(client, { ...claimInput, orderId: corrected.orderId,
+        shipmentOrderId: corrected.shipmentId, idempotencyKey: randomUUID() })).status, 'REQUESTED',
+      'an admin correction to SHIPPED opens confirmation and claims like a seller shipment');
+      await client.query("UPDATE shipment_fulfillments SET status='DELAYED',shipped_at=NULL,carrier_code=NULL,tracking_number=NULL WHERE shipment_order_id=$1",
+        [corrected.shipmentId]);
+      await assert.rejects(() => claims.createClaim(client, { ...claimInput, orderId: corrected.orderId,
+        shipmentOrderId: corrected.shipmentId, idempotencyKey: randomUUID() }), /Support unavailable/,
+      'the shipment must still be SHIPPED now');
+      await client.query('ROLLBACK TO SAVEPOINT admin_corrected');
       const partiallyRefunded = await makeShipment(customer, 'SHIPPED', 2, 1);
       const originalAmounts = (await client.query(`SELECT id,goods_won,payable_won
         FROM shipment_orders WHERE id=ANY($1::uuid[]) ORDER BY id`,
@@ -801,7 +819,10 @@ test('S5.2 isolated DB/HTTP support flow scopes shipped lines, reviews and claim
       assert.equal((await reviewRequest(productSellerAccount,
         `/admin/support/claims/${remainingClaim.id}/decision`, 'POST', rejectBody,
         decisionKey)).status, 409);
-      assert.equal((await reply(sellerSupportAccount, '결정 후 새 답변', randomUUID())).status, 409);
+      const lateReply = await reply(sellerSupportAccount, '결정 후 새 답변', randomUUID());
+      assert.equal(lateReply.status, 409);
+      assert.deepEqual(await lateReply.json(),
+        { status: 'support_conflict', reason: 'Claim already decided' });
       const rejectedDetail = await (await reviewRequest(customer,
         customerClaimPath, 'GET')).json();
       assert.equal(rejectedDetail.events.filter((event) => event.action === 'REJECTED').length, 1);

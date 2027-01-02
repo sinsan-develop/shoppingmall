@@ -35,7 +35,7 @@ test('history offers keyboard buttons, stable order identifiers, paging and empt
 
 test('a failed selection says what happened', async () => {
   const base = 'http://127.0.0.1:9092';
-  for (const [status, message] of [[401, /구매자 역할로 로그인해 주세요/], [403, /구매자 역할로 로그인해 주세요/],
+  for (const [status, message] of [[401, /로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요/], [403, /로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요/],
     [404, /본인 주문을 다시 확인해 주세요/], [503, /주문을 열지 못했습니다\. 잠시 뒤 다시 선택해 주세요/]])
     await assert.rejects(() => fetchPaidOrder(base, 'order-1', async () => Response.json({}, { status })), message);
   for (const body of [{ id: 'order-1', status: 'PENDING_PAYMENT' }, { id: 'order-2', status: 'PAID' }])

@@ -110,6 +110,11 @@ test('취소는 서버에서 닫고, 연결이 끊기면 다시 취소할 수 �
 });
 
 // 화면은 개발 표시가 켜진 묶음으로 실제 React 동작을 본다
+test('운영자가 취소한 예약은 결제할 수 없다고 알리고 모르는 까닭은 기존 안내를 쓴다', async () => {
+  for (const [reason, words] of [['Reservation cancelled', /재고 예약이 취소되어 결제할 수 없습니다/], [undefined, /주문·결제 상태가 변경됐습니다/]])
+    await assert.rejects(() => setup({ start: http(409, { status: 'pg_mock_conflict', reason }) }).client.start(orderId), words);
+});
+
 const localRequire = createRequire(import.meta.url); const mobileRequire = createRequire(new URL('../../mobile/package.json', import.meta.url));
 async function screen(t, href) {
   const { build } = mobileRequire('esbuild'); const React = localRequire('react'); const { act, create } = mobileRequire('react-test-renderer');

@@ -105,6 +105,21 @@ test('admin monitoring aggregates paid orders per seller and denies other roles'
     const requestedView = await requestedFilter.json();
     assert.equal(requestedView.summary.claimCount, 1);
     assert.equal(requestedView.openClaims[0].id, extras.claim);
+    const claimList = async (query = '') => (await (await fetch(`${base}${path}${query}`,
+      { headers: { cookie: adminCookie } })).json()).openClaims.map((item) => item.id);
+    await pool.query(`UPDATE support_claims SET created_at='2026-10-05T14:59:59Z' WHERE id=$1`, [extras.claim]);
+    assert.deepEqual(await claimList(), [extras.claim], 'an open claim from before the period stays listed');
+    assert.deepEqual(await claimList('&claimStatus=REQUESTED'), [], 'a chosen status follows the period');
+    await pool.query(`UPDATE support_claims SET created_at='2026-10-06T06:00:00Z',status='REJECTED',
+      policy_version_id=(SELECT id FROM support_policy_versions ORDER BY version DESC LIMIT 1),
+      decision_by=$2,decision_reason='QA 반려',decided_at=now(),decision_idempotency_key=$3,
+      decision_fingerprint=$4 WHERE id=$1`,
+    [extras.claim, manifest.accountIds[4], randomUUID(), 'a'.repeat(64)]);
+    assert.deepEqual(await claimList(), [], 'without a status only open claims are listed');
+    assert.deepEqual(await claimList('&claimStatus=REJECTED'), [extras.claim]);
+    await pool.query(`UPDATE support_claims SET status='REQUESTED',policy_version_id=NULL,decision_by=NULL,
+      decision_reason=NULL,decided_at=NULL,decision_idempotency_key=NULL,decision_fingerprint=NULL
+      WHERE id=$1`, [extras.claim]);
     const wrongSeller = await fetch(`${base}${path}&sellerId=${manifest.sellerIds[1]}`,
       { headers: { cookie: adminCookie } });
     const other = await wrongSeller.json();

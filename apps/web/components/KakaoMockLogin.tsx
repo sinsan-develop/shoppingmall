@@ -1,6 +1,7 @@
 'use client';
 import { useEffect,useRef,useState } from 'react';
 import { createKakaoMockClient,parseKakaoMockAuthorize,parseKakaoMockReturn,KakaoMockHttpError,withKakaoAuthLock } from '../lib/kakao-mock-client';
+import { mockOriginNotice } from '../lib/mock-origin';
 const api=process.env.NEXT_PUBLIC_API_ORIGIN??'http://127.0.0.1:9092',origin='http://127.0.0.1:9091';
 export const kakaoMockEnabled=process.env.NODE_ENV!=='production'&&process.env.NEXT_PUBLIC_ENABLE_KAKAO_MOCK==='1';
 const failure='모의 로그인을 완료하지 못했습니다. 다시 시작해 주세요';
@@ -11,11 +12,13 @@ async function send(path:string,body?:unknown):Promise<unknown>{
 }
 export function KakaoMockLogin({enabled=kakaoMockEnabled,customer,onReady}: {
   enabled?:boolean;customer:boolean;onReady?:(cancel:(()=>Promise<void>)|undefined)=>void}){
-  const [busy,setBusy]=useState(false),[message,setMessage]=useState('');
+  const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[wrongOrigin,setWrongOrigin]=useState('');
   const flow=useRef<ReturnType<typeof createKakaoMockClient>|undefined>(undefined),popup=useRef<Window|null>(null);
   const active=useRef(true);
   useEffect(()=>{
-    if(!enabled||!customer||window.location.origin!==origin)return;
+    if(!enabled||!customer)return;
+    const notice=mockOriginNotice(window.location.origin,origin);setWrongOrigin(notice);
+    if(notice)return;
     active.current=true;
     const client=createKakaoMockClient({apiOrigin:api,webOrigin:origin,send,serialize:task=>withKakaoAuthLock(task,true),randomBytes:()=>crypto.getRandomValues(new Uint8Array(32)),
       digest:async text=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))});
@@ -43,7 +46,8 @@ export function KakaoMockLogin({enabled=kakaoMockEnabled,customer,onReady}: {
   }
   async function cancel(){try{await flow.current?.cancel();popup.current?.close();popup.current=null;setBusy(false);}catch{setMessage(failure);}}
   return <section aria-label="개발용 모의 인증"><p>개발용 가상 고객만 접속합니다. 실제 카카오 로그인이 아닙니다.</p>
-    <button type="button" disabled={busy} onClick={()=>void start()}>카카오 모의 로그인</button>
+    <button type="button" disabled={busy||!!wrongOrigin} onClick={()=>void start()}>카카오 모의 로그인</button>
+    {wrongOrigin?<p role="status">{wrongOrigin}</p>:null}
     {busy?<button type="button" onClick={()=>void cancel()}>모의 로그인 취소</button>:null}
     {message?<p role="alert">{message}</p>:null}</section>;
 }

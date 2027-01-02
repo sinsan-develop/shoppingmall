@@ -83,3 +83,8 @@ test('취소 응답을 잃으면 다시 취소할 수 있고 서버가 이미 �
   let lost = true; const s = setup({ cancel: async () => { if (lost) { lost = false; return offline(); } } }); await s.flow.start(orderId); await assert.rejects(s.flow.cancel()); await s.flow.cancel(); assert.equal(s.count('cancel'), 2);
   const closed = setup({ cancel: http(409) }); await closed.flow.start(orderId); await closed.flow.cancel(); await closed.flow.start(orderId);
 });
+
+test('예약이 취소된 주문은 결제창을 열지 못한 까닭을 알린다', async () => {
+  await assert.rejects(setup({ start: http(409, { status: 'pg_mock_conflict', reason: 'Reservation cancelled' }) }).flow.start(orderId), /예약이 취소되어/);
+  await assert.rejects(setup({ start: http(409, { status: 'pg_mock_conflict' }) }).flow.start(orderId), /상태가 변경/);
+});

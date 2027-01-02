@@ -316,6 +316,9 @@ export class CatalogController {
       if (error instanceof Error && ['Invalid proposal target', 'Draft required', 'Thumbnail and option required'].includes(error.message)) {
         throw new BadRequestException({ status: 'invalid_proposal', reason: error.message });
       }
+      if (error instanceof Error && error.message === 'Exactly one primary image required') {
+        throw new ConflictException({ status: 'invalid_proposal', reason: error.message });
+      }
       if (error instanceof Error && error.message === 'Forbidden') throw new ForbiddenException();
       throw error;
     }
@@ -581,8 +584,14 @@ export class CatalogController {
       }
       if (error instanceof Error && ['Pending proposal required', 'One thumbnail required',
         'Invalid image', 'Image set changed', 'Option required', 'Image scan rejected',
-        'Active product reservation'].includes(error.message)) {
+        'Active product reservation', 'Revision stock must start empty'].includes(error.message)) {
         throw new ConflictException({ status: 'approval_rejected', reason: error.message });
+      }
+      if (error instanceof Error && error.message === 'Cannot remove option with stock') {
+        throw new ConflictException({ status: 'approval_rejected', reason: 'Removed option has stock' });
+      }
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        throw new ConflictException({ status: 'approval_rejected', reason: 'Image file missing' });
       }
       if (error instanceof Error && ['Image scan unavailable', 'Invalid object key'].includes(error.message)) {
         throw new ServiceUnavailableException({ status: 'image_scan_unavailable' });

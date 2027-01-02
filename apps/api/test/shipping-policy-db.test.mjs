@@ -65,6 +65,8 @@ test('seller shipping request changes only its seller after operator approval an
       blockedPostalRanges: [{ start: '63000', end: '63199' }],
     });
     assert.deepEqual((await service.getEffective(sellerB)).policy, global);
+    assert.deepEqual((await service.getEffective(sellerA)).sellerBlockedPostalRanges, requested.blockedPostalRanges);
+    assert.deepEqual((await service.getEffective(sellerB)).sellerBlockedPostalRanges, []);
     const second = await service.requestSeller(seller, { ...requested, freeThresholdWon: 70000 });
     secondRequestId = second.requestId;
     await service.reject(admin, secondRequestId, '시험 정책 보류');

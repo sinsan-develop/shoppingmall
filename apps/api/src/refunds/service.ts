@@ -76,6 +76,13 @@ export async function createRefundCaseWithDisposition(pool: Pool, input: { actor
       `SELECT status FROM shipment_orders WHERE id=$1 AND checkout_order_id=$2 FOR UPDATE`,
     [input.shipmentOrderId, input.checkoutOrderId])).rows[0];
     if (!shipment || shipment.status !== 'PAID') throw new Error('Refund unavailable');
+    if (input.actorRole === 'customer') {
+      const fulfillment = (await client.query<{ status: string }>(`SELECT status
+        FROM shipment_fulfillments WHERE shipment_order_id=$1 FOR UPDATE`,
+      [input.shipmentOrderId])).rows[0];
+      if (fulfillment?.status === 'SHIPPED')
+        throw new Error('Refund conflict', { cause: 'Shipment already shipped' });
+    }
     const original = await client.query<{ optionId: string; quantity: number }>(
       `SELECT option_id AS "optionId",quantity FROM shipment_order_lines
        WHERE shipment_order_id=$1 AND option_id=ANY($2::uuid[]) ORDER BY option_id`,
@@ -164,13 +171,20 @@ export async function getCustomerRefundCase(pool: Pool, accountId: string,
 const refundStatuses = new Set(['REQUESTED', 'APPROVED', 'REJECTED', 'PROCESSING',
   'REFUNDED', 'REVIEW_REQUIRED']);
 
+// A date without a time is a Korean calendar day; the end day is included.
+function filterTime(value: string | undefined, addDays = 0) {
+  if (!value) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(Date.parse(`${value}T00:00:00+09:00`) + addDays * 86_400_000) : new Date(value);
+}
+
 export async function listAdminRefundCases(pool: Pool, adminAccountId: string, filters: {
   status?: string; shipmentOrderId?: string; from?: string; to?: string;
 }) {
   if (!uuid.test(adminAccountId) || (filters.status && !refundStatuses.has(filters.status)) ||
       (filters.shipmentOrderId && !uuid.test(filters.shipmentOrderId))) throw new Error('Invalid refund request');
-  const from = filters.from ? new Date(filters.from) : undefined;
-  const to = filters.to ? new Date(filters.to) : undefined;
+  const from = filterTime(filters.from);
+  const to = filterTime(filters.to, 1);
   if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime())) ||
       (from && to && from >= to)) throw new Error('Invalid refund request');
   const client = await pool.connect();

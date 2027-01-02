@@ -42,6 +42,39 @@ test('operator filters cases and explicitly chooses stock restoration before app
   assert.doesNotMatch(html, /자동 송금|판매자 승인/);
 });
 
+const render = (selected) => renderToStaticMarkup(createElement(AdminRefundsView, {
+  cases: [], selected, busy: false, message: '', filters: {},
+  onFilter: () => {}, onSelect: () => {}, onApprove: () => {}, onReject: () => {}, onResume: () => {},
+}));
+
+test('the rejection form says the customer will read the reason', () => {
+  assert.match(render(detail), /반려 사유는 고객에게 그대로 보입니다/);
+});
+
+test('only a stuck pre-shipment refund offers to run the same refund again', () => {
+  assert.match(render({ ...detail, status: 'PROCESSING' }), /새 환불은 만들지 않습니다.*>모의 환불 재개</);
+  assert.doesNotMatch(render({ ...detail, status: 'PROCESSING', postShipmentClaimId: 'claim-1' }), /모의 환불 재개/);
+  for (const status of ['REQUESTED', 'REFUNDED', 'REJECTED', 'REVIEW_REQUIRED'])
+    assert.doesNotMatch(render({ ...detail, status }), /모의 환불 재개/);
+});
+
+test('refund history shows system reasons in Korean and keeps what the operator wrote', () => {
+  const event = (toStatus, actorRole, reason) => ({ fromStatus: null, toStatus, actorRole, reason,
+    createdAt: '2026-10-05T00:00:00Z' });
+  const html = render({ ...detail, status: 'REVIEW_REQUIRED', history: [
+    event('REQUESTED', 'customer', 'Refund requested'), event('APPROVED', 'admin', '미출고 확인'),
+    event('PROCESSING', 'system', 'Refund attempt reserved'), event('REFUNDED', 'system', 'Verified refund applied'),
+    event('REVIEW_REQUIRED', 'system', 'Verified refund failure'), event('REQUESTED', 'customer', 'Post-shipment claim')] });
+  for (const label of ['환불 요청', '출고 후 클레임 접수', '미출고 확인', '환불 시도 예약', '환불 검증·적용', '검증된 환불 실패'])
+    assert.ok(html.includes(`· ${label} ·`), label);
+  assert.doesNotMatch(html, /Refund|Verified|Post-shipment/);
+});
+
+test('refund admin source resumes through the admin refund route', () => {
+  const source = readFileSync(new URL('../app/account/admin/refunds/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /refunds\/admin\/cases\/\$\{encodeURIComponent\(id\)\}\/resume/);
+});
+
 test('refund admin source keeps decision keys stable until the server confirms a result', () => {
   const source = readFileSync(new URL('../app/account/admin/refunds/page.tsx', import.meta.url), 'utf8');
   assert.match(source, /decisionKeys\.current/);

@@ -2,10 +2,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPgMockClient, parsePgMockAuthorize, parsePgMockReturn, PgMockHttpError, pgMockText,
   type PgMockOrder, type PgMockResult } from '../lib/pg-mock-client';
+import { mockOriginNotice } from '../lib/mock-origin';
 import { newId } from '../lib/new-id';
 
 const api = process.env.NEXT_PUBLIC_API_ORIGIN ?? 'http://127.0.0.1:9092'; const origin = 'http://127.0.0.1:9091';
 export const pgMockEnabled = process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_ENABLE_PG_MOCK_BROWSER === '1';
+/** 이 환경에서 쓸 수 있는 모의 결제가 하나라도 있는지. */
+export const mockPaymentEnabled = pgMockEnabled ||
+  (process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_PAYMENT_MODE === 'mock');
 const readable = (error: unknown, fallback: string) => (error instanceof Error && /[가-힣]/.test(error.message) && !(error instanceof PgMockHttpError) ? error.message : fallback);
 
 async function send(path: string, { body, requestId }: { body?: unknown; requestId?: string } = {}): Promise<unknown> {
@@ -20,12 +24,15 @@ export function PgMockPayment({ orderId, disabled, onBusy, onOrder }: { orderId:
   onBusy: (busy: boolean) => void; onOrder: (order: PgMockOrder, message: string) => void }) {
   const [waiting, setWaiting] = useState(false); const [working, setWorking] = useState(false);
   const [message, setMessage] = useState(''); const [unconfirmed, setUnconfirmed] = useState('');
+  const [wrongOrigin, setWrongOrigin] = useState('');
   const client = useRef<ReturnType<typeof createPgMockClient> | undefined>(undefined); const popup = useRef<Window | null>(null);
   const latest = useRef({ onBusy, onOrder }); latest.current = { onBusy, onOrder };
   const actions = useRef({ show: (result: PgMockResult | undefined) => { void result; }, close: () => {}, cancel: async () => {} });
 
   useEffect(() => {
-    if (!pgMockEnabled || window.location.origin !== origin) return;
+    if (!pgMockEnabled) return;
+    const notice = mockOriginNotice(window.location.origin, origin); setWrongOrigin(notice);
+    if (notice) return;
     let active = true;
     const current = createPgMockClient({ webOrigin: origin, send, randomBytes: () => crypto.getRandomValues(new Uint8Array(32)), createKey: () => newId(),
       digest: async (text) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))) });
@@ -76,7 +83,8 @@ export function PgMockPayment({ orderId, disabled, onBusy, onOrder }: { orderId:
   }
   return <section aria-label="PG 브라우저 모의 결제">
     <p>별도 모의 결제창에서 결과를 고릅니다. 실제 PG 결제나 청구는 발생하지 않습니다.</p>
-    <button type="button" className="primary-button" disabled={disabled || waiting || working} onClick={() => void start()}>PG 브라우저 모의 결제</button>
+    <button type="button" className="primary-button" disabled={disabled || waiting || working || !!wrongOrigin} onClick={() => void start()}>PG 브라우저 모의 결제</button>
+    {wrongOrigin ? <p role="status">{wrongOrigin}</p> : null}
     {waiting ? <button type="button" className="secondary-button" disabled={working} onClick={() => void actions.current.cancel()}>결제창 닫고 취소</button> : null}
     {unconfirmed ? <button type="button" className="secondary-button" disabled={disabled || working} onClick={() => void reconcile()}>서버 처리 재확인</button> : null}
     {message ? <p role="status">{message}</p> : null}

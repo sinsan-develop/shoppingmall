@@ -183,6 +183,26 @@ test('question HTTP uses actual customer, seller and admin grants without leakin
         question: '구매 전에 배송을 묻습니다', answer: '판매자 답변' }]);
       assert.equal(JSON.stringify(publicRows).includes(customer), false);
       assert.equal(JSON.stringify(publicRows).includes(sellerAccount), false);
+      const hidePath = `/admin/support/questions/${question.id}/hide`;
+      assert.equal((await request(hidePath,'POST',customer,{ reason: '무단' })).status, 403);
+      assert.equal((await request(hidePath,'POST',sellerAccount,{ reason: '무단' })).status, 403);
+      assert.equal((await request(hidePath,'POST',admin,{ reason: ' ' })).status, 400);
+      assert.equal((await request(`/admin/support/questions/${randomUUID()}/hide`,'POST',
+        admin,{ reason: '없는 문의' })).status, 404);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const hiddenResponse = await request(hidePath,'POST',admin,{ reason: '개인정보 포함' });
+        assert.equal(hiddenResponse.status, 200);
+        assert.deepEqual(await hiddenResponse.json(), { status: 'hidden' });
+      }
+      assert.deepEqual(await (await fetch(base + publicPath)).json(), []);
+      for (const refused of [
+        await request(`/admin/support/questions/${question.id}/publish`,'POST',admin,{ messageId: message.id }),
+        await request(`/seller/support/questions/${question.id}/replies`,'POST',
+          sellerAccount,{ text: '숨긴 뒤 답변' },randomUUID()),
+      ]) {
+        assert.equal(refused.status, 409);
+        assert.deepEqual(await refused.json(), { status: 'support_conflict', reason: 'Question hidden' });
+      }
       await client.query('DELETE FROM product_publications WHERE product_id=$1', [product]);
       assert.deepEqual(await (await fetch(base + publicPath)).json(), []);
       assert.equal((await request(`/customer/support/questions/${question.id}`,'GET',customer)).status, 200);

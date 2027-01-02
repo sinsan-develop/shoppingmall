@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { readable } from './coupon-text';
+import { customerLoginText } from '../../lib/customer-login-text';
 
 export type PaidOrderSummary = { id: string; status: 'PAID'; createdAt: string; paidAt: string;
   payableWon: number; productSummary: { productName: string; optionName: string; lineCount: number } };
@@ -16,7 +17,7 @@ export async function fetchPaidOrders(apiBase: string, cursor?: string,
   const response = await send(`${apiBase}/customer/checkout/orders?${query}`,
     { credentials: 'include', cache: 'no-store', signal });
   if (response.status === 401 || response.status === 403)
-    throw new Error('구매자 역할로 로그인해 주세요');
+    throw new Error(customerLoginText);
   if (!response.ok) throw new Error('이전 주문을 불러오지 못했습니다. 다시 조회해 주세요');
   return response.json() as Promise<PaidOrderPage>;
 }
@@ -26,7 +27,7 @@ export async function fetchPaidOrder<T extends { id: string; status: string }>(a
   const response = await send(`${apiBase}/customer/checkout/orders/${encodeURIComponent(id)}`,
     { credentials: 'include', cache: 'no-store' });
   if (response.status === 401 || response.status === 403)
-    throw new Error('구매자 역할로 로그인해 주세요');
+    throw new Error(customerLoginText);
   if (response.status === 404) throw new Error('본인 주문을 다시 확인해 주세요');
   if (!response.ok) throw new Error('주문을 열지 못했습니다. 잠시 뒤 다시 선택해 주세요');
   const order = await response.json() as T;

@@ -99,8 +99,10 @@ export class CustomerOrderController {
       if (message === 'Promotion code limited') throw new HttpException({ status: 'promotion_code_limited' }, 429);
       if (['Address unavailable', 'Order unavailable', 'Promotion unavailable'].includes(message))
         throw new NotFoundException();
+      if (message === 'Delivery unavailable')
+        throw new ConflictException({ status: 'order_conflict', reason: 'Shipping unavailable' });
       if (['Order conflict', 'Reservation unavailable', 'Reserved product changed',
-        'Promotion conflict', 'Insufficient stock', 'Delivery unavailable', 'Address changed'].includes(message))
+        'Promotion conflict', 'Insufficient stock', 'Address changed'].includes(message))
         throw new ConflictException({ status: 'order_conflict' });
       if (error && typeof error === 'object' && 'code' in error && error.code === '42P01')
         throw new ServiceUnavailableException({ status: 'unavailable', dependency: 'database' });
@@ -163,6 +165,8 @@ export class CustomerOrderController {
       if (message === 'Invalid payment request') throw new BadRequestException();
       if (message === 'Payment conflict' || message === 'Payment event conflict')
         throw new ConflictException({ status: 'payment_conflict' });
+      if (message === 'Reservation cancelled')
+        throw new ConflictException({ status: 'payment_conflict', reason: message });
       if (message === 'Payment unavailable' || message === 'Payment mode unavailable')
         throw new NotFoundException();
       if (error && typeof error === 'object' && 'code' in error && error.code === '42P01')

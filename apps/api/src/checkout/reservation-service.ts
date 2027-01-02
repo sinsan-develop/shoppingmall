@@ -13,6 +13,7 @@ export type ReservationView = {
   status: ReservationStatus;
   expiresAt: Date;
   endReason: string | null;
+  pendingOrderId: string | null;
   lines: { optionId: string; quantity: number }[];
 };
 
@@ -54,8 +55,15 @@ export class CheckoutReservations {
       `SELECT option_id AS "optionId",quantity FROM checkout_reservation_lines
        WHERE reservation_id=$1 ORDER BY option_id`, [row.id],
     );
+    const pendingOrderId = row.status === 'ACTIVE' ? await this.pendingOrderId(client, row.id) : null;
     return { id: row.id, status: row.status, expiresAt: row.expires_at,
-      endReason: row.end_reason, lines: lines.rows };
+      endReason: row.end_reason, pendingOrderId, lines: lines.rows };
+  }
+
+  private async pendingOrderId(client: PoolClient, reservationId: string): Promise<string | null> {
+    const pending = await client.query<{ id: string }>(`SELECT id FROM checkout_orders
+      WHERE reservation_id=$1 AND status='PENDING_PAYMENT'`, [reservationId]);
+    return pending.rows[0]?.id ?? null;
   }
 
   /** Every stock-affecting path takes product, option, then inventory locks in ascending ID order. */
@@ -278,9 +286,7 @@ export class CheckoutReservations {
       );
       if (!found.rowCount) return null;
       const row = await this.expireIfDue(client, found.rows[0]);
-      if (row.status === 'ACTIVE' && (await client.query(`SELECT id FROM checkout_orders
-        WHERE reservation_id=$1 AND status='PENDING_PAYMENT'`, [id])).rowCount)
-        throw new Error('Pending order must expire before releasing its reservation');
+      if (row.status === 'ACTIVE' && await this.pendingOrderId(client, id)) throw new Error('Pending order exists');
       return this.view(client, row.status === 'ACTIVE' ?
         await this.terminate(client, row, 'RELEASED') : row);
     });
@@ -300,10 +306,8 @@ export class CheckoutReservations {
       await this.lockReservedOptions(client, id);
       const current = await client.query<ReservationRow>(
         'SELECT * FROM checkout_reservations WHERE id=$1 FOR UPDATE', [id]);
-      if (current.rows[0].status !== 'ACTIVE') return this.view(client, current.rows[0]);
-      if ((await client.query(`SELECT id FROM checkout_orders
-        WHERE reservation_id=$1 AND status='PENDING_PAYMENT'`, [id])).rowCount)
-        throw new Error('Pending order must expire before cancelling its reservation');
+      if (current.rows[0].status !== 'ACTIVE') throw new Error('Reservation already ended');
+      if (await this.pendingOrderId(client, id)) throw new Error('Pending order exists');
       const valid = await client.query<{ valid: boolean }>(
         'SELECT $1::timestamptz>clock_timestamp() AS valid', [current.rows[0].expires_at]);
       if (!valid.rows[0].valid) throw new Error('Reservation unavailable');

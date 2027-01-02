@@ -7,6 +7,10 @@ import { AuthRepository } from '../src/auth/repository.ts';
 import { qaNames } from '../scripts/qa-fixture.ts';
 import { runQaPublicFixture } from '../scripts/qa-public-fixture.ts';
 import { CustomerEngagement } from '../src/customer/engagement.ts';
+import { PublicProducts } from '../src/catalog/public-products.ts';
+import { CheckoutReservations } from '../src/checkout/reservation-service.ts';
+import { InventoryService } from '../src/inventory/service.ts';
+import { withCatalog } from '../test-support/lock-order.mjs';
 
 const origin = 'http://127.0.0.1:9091';
 const password = 'test-only-password-12345';
@@ -223,3 +227,33 @@ test('restock request waits for product stop decision and rejects a newly stoppe
     await pool.end();
   }
 });
+
+test('an option whose stock is all reserved accepts a restock request and notifies when stock grows', {
+  skip: !process.env.DATABASE_URL,
+}, () => withCatalog(async ({ pool, buyerId, admin, seller, productId, optionId }) => {
+  const customer = { accountId: buyerId, role: 'customer' };
+  const engagement = new CustomerEngagement(pool);
+  const shown = async () => (await new PublicProducts(pool).get(productId)).options
+    .find((option) => option.id === optionId).sellableQuantity;
+  await pool.query('UPDATE inventory_levels SET on_hand_quantity=2,sellable_quantity=2 WHERE option_id=$1', [optionId]);
+  const hold = async (quantity) => {
+    await pool.query(`INSERT INTO customer_cart_items(account_id,option_id,quantity) VALUES ($1,$2,$3)
+      ON CONFLICT (account_id,option_id) DO UPDATE SET quantity=EXCLUDED.quantity`, [seller.accountId, optionId, quantity]);
+    return (await new CheckoutReservations(pool).start(seller.accountId, randomUUID())).id;
+  };
+  const partial = await hold(1);
+  assert.equal(await shown(), 1);
+  await assert.rejects(engagement.addRestockSubscription(customer, productId, optionId), /Option available/);
+  await new CheckoutReservations(pool).release(seller.accountId, partial);
+  await hold(2);
+  assert.equal(await shown(), 0);
+  const added = await engagement.addRestockSubscription(customer, productId, optionId);
+  assert.equal((await engagement.listRestockSubscriptions(customer))
+    .find((row) => row.id === added.id).optionState, 'sold_out');
+  const inventory = new InventoryService(pool);
+  const { requestId } = await inventory.setStock(seller, optionId, 9);
+  await inventory.approveIncrease(admin, requestId);
+  assert.equal(await shown(), 7);
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM notification_jobs
+    WHERE restock_subscription_id=$1 AND kind='restock_available'`, [added.id])).rows[0].n, 1);
+}));

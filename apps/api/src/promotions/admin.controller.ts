@@ -33,8 +33,9 @@ export class PromotionAdminController {
       if (message === 'Invalid promotion input' || message === 'Invalid promotion account')
         throw new BadRequestException({ status: 'invalid_promotion' });
       if (message === 'Promotion not found') throw new NotFoundException();
-      if (['Promotion conflict', 'Promotion stopped', 'Promotion limit reached',
-        'Promotion issue unavailable'].includes(message)) throw new ConflictException({ status: 'promotion_conflict' });
+      if (['Promotion conflict', 'Promotion stopped', 'Promotion limit reached', 'Promotion issue unavailable',
+        'Promotion code exists', 'Promotion already granted'].includes(message))
+        throw new ConflictException({ status: 'promotion_conflict', reason: message });
       throw error;
     }
   }

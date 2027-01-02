@@ -35,6 +35,7 @@ export class ShippingPolicies {
     );
     if (!result.rows[0]) throw new Error('Seller not found');
     return { sellerId, policy: resolveShippingPolicy(global.policy, result.rows[0].policy, global.locks),
+      sellerBlockedPostalRanges: result.rows[0].policy?.blockedPostalRanges ?? [],
       approvedAt: result.rows[0].approvedAt, globalUpdatedAt: global.updatedAt };
   }
 

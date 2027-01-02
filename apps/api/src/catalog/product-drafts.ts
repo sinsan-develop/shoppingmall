@@ -567,7 +567,8 @@ export class ProductDrafts {
           (SELECT count(*)::int FROM product_images WHERE revision_id=$1 AND purpose='thumbnail') AS thumbnails,
           (SELECT count(*)::int FROM product_options WHERE revision_id=$1) AS options`, [revisionId],
       );
-      if (!requirements.rows[0].thumbnails || !requirements.rows[0].options) {
+      if (requirements.rows[0].thumbnails !== 1) throw new Error('Exactly one primary image required');
+      if (!requirements.rows[0].options) {
         throw new Error('Thumbnail and option required');
       }
       await client.query(

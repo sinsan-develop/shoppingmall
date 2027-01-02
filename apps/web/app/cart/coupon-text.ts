@@ -1,3 +1,5 @@
+import { customerLoginText } from '../../lib/customer-login-text';
+
 export type PromotionRule = { kind: 'goods_discount' | 'shipping_support'; scope: 'all' | 'sellers' | 'options';
   amountKind: 'fixed' | 'percent'; amountValue: number; maxDiscountWon: number | null;
   minimumEligibleGoodsWon: number; startAt: string; endAt: string };
@@ -37,7 +39,7 @@ const reasons: Record<string, string> = {
 };
 
 export function quoteFailure(status: number, refusal: Refusal | undefined, labels: ReadonlyMap<string, string>): string {
-  if (status === 401 || status === 403) return '구매자 역할로 로그인해 주세요';
+  if (status === 401 || status === 403) return customerLoginText;
   if (status === 404) return '없는 코드이거나 이 칸에 쓸 수 없는 쿠폰입니다. 목록과 코드를 확인해 주세요';
   if (status === 429) return codeLimited;
   if (status !== 409) return '쿠폰 견적을 확인하지 못했습니다. 다시 눌러 주세요';
@@ -58,7 +60,9 @@ class OrderRefused extends Error {}
 /** 서버가 주문을 만들지 않았다고 분명히 답한 경우. 결과를 모르는 실패와 구분한다. */
 export const orderRefused = (error: unknown): boolean => error instanceof OrderRefused;
 
-export function orderRefusal(status: number): Error | undefined {
+export function orderRefusal(status: number, reason?: string): Error | undefined {
+  if (status === 409 && reason === 'Shipping unavailable')
+    return new OrderRefused('이 배송지는 배송할 수 없는 지역입니다. 다른 배송지를 골라 주세요');
   const message = ({ 404: '배송지 또는 쿠폰을 다시 확인해 주세요', 429: codeLimited,
     409: '예약·가격·재고·혜택이 변경됐습니다. 견적을 다시 확인해 주세요' } as Record<number, string>)[status];
   return message ? new OrderRefused(message) : undefined;

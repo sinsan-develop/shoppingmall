@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { couponTerms, orderRefusal, orderRefused, quoteFailure, readable, shipmentLabels,
   type PromotionRule } from './coupon-text';
-import { pgMockEnabled, PgMockPayment } from '../../components/PgMockPayment';
+import { mockPaymentEnabled, pgMockEnabled, PgMockPayment } from '../../components/PgMockPayment';
 import PaidOrderHistory, { fetchPaidOrder } from './paid-order-history';
+import { customerLoginText } from '../../lib/customer-login-text';
 import { newId } from '../../lib/new-id';
 
 type CartItem = { optionId: string; productId: string; title: string; optionName: string;
@@ -20,7 +21,7 @@ type AppliedQuote = Omit<Quote, 'shipments'> & { discountWon: number; supportWon
 type ShippingChoice = { grantId: string; code: string };
 type Reservation = { id: string; status: 'ACTIVE' | 'EXPIRED' | 'RELEASED' | 'CANCELLED' | 'CONSUMED';
   expiresAt: string; endReason: string | null; lines: { optionId: string; quantity: number }[];
-  quote?: Quote };
+  quote?: Quote; pendingOrderId?: string | null };
 type Address = { id: string; label: string; recipientName?: string; line1?: string; isDefault?: boolean };
 type OrderLine = { optionId: string; productName: string; optionName: string;
   quantity: number; goodsPayableWon: number };
@@ -32,7 +33,7 @@ type RefundCase = { id: string; checkoutOrderId: string; shipmentOrderId: string
   status: 'REQUESTED' | 'APPROVED' | 'PROCESSING' | 'REFUNDED' | 'REJECTED' | 'REVIEW_REQUIRED';
   goodsRefundWon: number; shippingRefundWon: number; totalRefundWon: number;
   amountFinal: boolean; estimateAvailable: boolean; requestedAt: string;
-  decidedAt: string | null; completedAt: string | null;
+  decidedAt: string | null; completedAt: string | null; decisionReason?: string | null;
   lines: { optionId: string; productName: string; optionName: string; quantity: number;
     goodsRefundWon: number }[];
   history: { fromStatus: string | null; toStatus: string; createdAt: string }[] };
@@ -52,7 +53,8 @@ type ViewProps = { items: CartItem[]; quote?: Quote; edits: Record<string, numbe
   mockOutcome?: MockOutcome; onMockOutcomeChange?: (outcome: MockOutcome) => void;
   paymentAttempt?: PaymentAttempt; refundCases?: RefundCase[]; refundBusy?: boolean;
   refundMessage?: string; onRefundRequest?: (input: RefundRequestInput) => void;
-  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode; pgPayment?: ReactNode };
+  onRefundRefresh?: () => void; refundOrder?: PendingOrder; refundOrderHistory?: ReactNode; pgPayment?: ReactNode;
+  paymentReady?: boolean };
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
@@ -67,6 +69,36 @@ const paymentRequestKey = 'owool-checkout-payment-key';
 const paymentInputKey = 'owool-checkout-payment-input';
 const refundRequestKey = 'owool-refund-request-key';
 const refundInputKey = 'owool-refund-request-input';
+const verifyFailed = '예약 상태를 다시 확인하지 못했습니다. 잠시 후 재시도해 주세요';
+
+/** 409 본문의 까닭. 없거나 읽지 못하면 화면은 기존 안내를 쓴다. */
+async function conflictReason(response: Response): Promise<string | undefined> {
+  const body = await response.json().catch(() => undefined) as { reason?: string } | undefined;
+  return body?.reason;
+}
+
+export function mutationRefusal(reason: string | undefined): string {
+  return reason === 'Active reservation exists' ?
+    '결제 준비로 재고를 예약 중이라 바꿀 수 없습니다. 결제를 마치거나 예약을 해제한 뒤 다시 시도해 주세요' :
+    '예약·상품 상태나 재고가 바뀌었습니다. 예약을 해제하고 항목을 확인해 주세요';
+}
+
+export function releaseFailure(reason: string | undefined): string {
+  return reason === 'Pending order exists' ?
+    '결제를 기다리는 주문이 있어 예약을 해제할 수 없습니다. 결제를 마치거나 결제 기한이 지난 뒤 다시 시도해 주세요' :
+    '예약을 해제하지 못했습니다. 서버 상태를 다시 확인해 주세요';
+}
+
+/** 자동 확인은 결제 거절 같은 안내를 지우지 않는다. 직접 누른 작업 뒤에만 비운다. */
+export function messageAfterRefresh(current: string, polling: boolean): string {
+  return polling && current !== verifyFailed ? current : '';
+}
+
+/** 예약이 끝나면 지난 안내는 지우되, 예약이 왜 끝났는지와 결과를 모르는 결제는 남긴다. 지우면 다시 결제할 수 있다. */
+export function messageAfterEnd(current: string, polling: boolean): string {
+  return polling && /주문 확정을 확인했습니다$|^재고 예약이 취소되어|^결제 결과에 확인이 필요합니다|모의 결제 확인이 지연 중입니다|모의 결제가 아직 확인되지 않았습니다|(결제 처리|모의 결제) 결과를 확인하지 못했습니다/
+    .test(current) ? current : '';
+}
 
 export async function startRefundRequest(apiBase: string,
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
@@ -82,9 +114,11 @@ export async function startRefundRequest(apiBase: string,
     }, body: JSON.stringify(input),
   });
   if (response.status === 401 || response.status === 403)
-    throw new Error('구매자 역할로 로그인해 주세요');
+    throw new Error(customerLoginText);
   if (response.status === 404) throw new Error('본인 주문과 발송 정보를 다시 확인해 주세요');
-  if (response.status === 409) throw new Error('주문·환불 상태가 변경됐습니다. 내역을 다시 확인해 주세요');
+  if (response.status === 409) throw new Error(await conflictReason(response) === 'Shipment already shipped' ?
+    '이미 출고된 발송은 취소할 수 없습니다. 내 주문 조회에서 반품이나 클레임을 접수해 주세요' :
+    '주문·환불 상태가 변경됐습니다. 내역을 다시 확인해 주세요');
   if (!response.ok) throw new Error('환불 요청 결과를 확인하지 못했습니다. 같은 내용으로 다시 확인해 주세요');
   const result = await response.json() as RefundCase;
   storage.removeItem(refundRequestKey);
@@ -106,9 +140,11 @@ export async function startMockPaymentRequest(apiBase: string,
     }, body: JSON.stringify({ testOutcome }),
   });
   if (response.status === 401 || response.status === 403)
-    throw new Error('구매자 역할로 로그인해 주세요');
+    throw new Error(customerLoginText);
   if (response.status === 404) throw new Error('이 주문의 모의 결제는 사용할 수 없습니다');
-  if (response.status === 409) throw new Error('결제 시도와 주문 상태가 변경됐습니다. 본인 주문을 다시 확인해 주세요');
+  if (response.status === 409) throw new Error(await conflictReason(response) === 'Reservation cancelled' ?
+    '재고 예약이 취소되어 결제할 수 없습니다. 장바구니를 다시 확인해 주세요' :
+    '결제 시도와 주문 상태가 변경됐습니다. 본인 주문을 다시 확인해 주세요');
   if (!response.ok) throw new Error('모의 결제 결과를 확인하지 못했습니다. 같은 선택으로 다시 확인해 주세요');
   const attempt = await response.json() as PaymentAttempt;
   if (attempt.status !== 'PENDING') storage.removeItem(paymentRequestKey);
@@ -136,8 +172,9 @@ export async function submitOrderRequest(apiBase: string,
     }, body: signature,
   });
   if (response.status === 401 || response.status === 403)
-    throw new Error('구매자 역할로 로그인해 주세요');
-  const refusal = orderRefusal(response.status);
+    throw new Error(customerLoginText);
+  const refusal = orderRefusal(response.status,
+    response.status === 409 ? await conflictReason(response) : undefined);
   if (refusal) throw refusal;
   if (!response.ok) throw new Error('주문 결과를 확인하지 못했습니다. 같은 버튼으로 다시 확인해 주세요');
   const order = await response.json() as PendingOrder;
@@ -163,6 +200,16 @@ export async function restorePendingOrderRequest(apiBase: string,
   return { ...order, reservationId };
 }
 
+/** 새 탭이거나 이 탭이 다른 주문을 기억해도, 지금 예약으로 만든 결제 대기 주문을 불러온다. */
+export async function adoptPendingOrder(apiBase: string,
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, reservation: Reservation,
+  send: typeof fetch = fetch, signal?: AbortSignal): Promise<PendingOrder | undefined> {
+  if (reservation.status !== 'ACTIVE' || !reservation.pendingOrderId) return undefined;
+  storage.setItem(orderStorageKey, reservation.pendingOrderId);
+  storage.setItem(orderReservationKey, reservation.id);
+  return restorePendingOrderRequest(apiBase, storage, send, signal);
+}
+
 type ReservationStartResult = { kind: 'conflict' } |
   { kind: 'active' | 'ended'; reservation: Reservation };
 
@@ -175,7 +222,7 @@ export async function startReservationRequest(apiBase: string,
     method: 'POST', credentials: 'include', headers: { 'idempotency-key': key },
   });
   if (response.status === 409) return { kind: 'conflict' };
-  if (response.status === 401 || response.status === 403) throw new Error('구매자 역할로 로그인해 주세요');
+  if (response.status === 401 || response.status === 403) throw new Error(customerLoginText);
   if (!response.ok) throw new Error('예약 결과를 확인하지 못했습니다. 같은 버튼을 다시 눌러 확인해 주세요');
   const reservation = await response.json() as Reservation;
   if (reservation.status === 'ACTIVE') {
@@ -195,7 +242,7 @@ export async function discoverActiveReservation(apiBase: string,
     { credentials: 'include', signal, cache: 'no-store' });
   if (response.status === 404) return { kind: 'none' };
   if (response.status === 401 || response.status === 403) {
-    throw new Error('구매자 역할로 로그인한 뒤 예약을 확인해 주세요');
+    throw new Error(customerLoginText);
   }
   if (!response.ok) throw new Error('예약 상태를 불러오지 못했습니다');
   const reservation = await response.json() as Reservation;
@@ -223,7 +270,7 @@ export async function refreshRefundHistory(apiBase: string, orderId: string,
       { credentials: 'include', signal, cache: 'no-store' });
     if (!isCurrent()) return;
     if (response.status === 401 || response.status === 403)
-      throw new Error('구매자 역할로 로그인해 주세요');
+      throw new Error(customerLoginText);
     if (response.status === 404) throw new Error('본인 주문을 다시 확인해 주세요');
     if (!response.ok) throw new Error('환불 내역을 불러오지 못했습니다');
     const found = await response.json() as RefundCase[];
@@ -250,12 +297,14 @@ export function CustomerRefundView({ order, cases, busy, message, onRequest, onR
   order: PendingOrder; cases: RefundCase[] | undefined; busy: boolean; message: string;
   onRequest: (input: RefundRequestInput) => void; onRefresh: () => void;
 }) {
+  const [emptyShipmentId, setEmptyShipmentId] = useState('');
   function submit(event: FormEvent<HTMLFormElement>, shipment: PendingOrder['shipments'][number]) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const lines = shipment.lines.map((line) => ({ optionId: line.optionId,
       quantity: Number(data.get(`quantity-${line.optionId}`) ?? 0) }))
       .filter((line) => Number.isSafeInteger(line.quantity) && line.quantity > 0);
+    setEmptyShipmentId(lines.length ? '' : shipment.id);
     if (!lines.length) return;
     onRequest({ shipmentOrderId: shipment.id, lines,
       reasonCode: String(data.get('reasonCode') ?? 'customer_request'),
@@ -288,6 +337,7 @@ export function CustomerRefundView({ order, cases, busy, message, onRequest, onR
           <label htmlFor={`refund-reason-${shipment.id}`}>상세 사유</label>
           <textarea id={`refund-reason-${shipment.id}`} name="reason" rows={3} maxLength={500} required />
           {cases ? null : <p>환불 내역을 확인한 뒤 요청할 수 있습니다.</p>}
+          {emptyShipmentId === shipment.id ? <p role="alert">취소할 수량을 1개 이상 입력해 주세요</p> : null}
           <button type="submit" className="primary-button" disabled={busy || !cases ||
             shipment.lines.every((line) => cancellableQuantity(line, shipment.id, cases) === 0)}>환불 요청</button>
         </form>)}
@@ -301,6 +351,7 @@ export function CustomerRefundView({ order, cases, busy, message, onRequest, onR
             <p>{item.amountFinal ? '확정 환급액' : '예상 환급액'} {item.estimateAvailable ?
               won(item.totalRefundWon) : '현재 계산할 수 없음'} · 배송비 {won(item.shippingRefundWon)}</p>
             <p>{new Date(item.requestedAt).toLocaleString('ko-KR')} · {item.reason}</p>
+            {item.status === 'REJECTED' && item.decisionReason ? <p>{`반려 사유: ${item.decisionReason}`}</p> : null}
             <details><summary>처리 이력 보기</summary><ol>{item.history.map((history, index) =>
               <li key={`${history.createdAt}-${index}`}>{refundStatusLabel[history.toStatus as RefundCase['status']] ?? history.toStatus}
                 {' · '}{new Date(history.createdAt).toLocaleString('ko-KR')}</li>)}</ol></details>
@@ -316,10 +367,12 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
   addresses = [], selectedAddressId = '', onAddressChange, onSubmitOrder, pendingOrder,
   orderPayableWon, showMockPayment = false, onMockPayment, mockOutcome = 'approve',
   onMockOutcomeChange, paymentAttempt, refundCases, refundBusy = false, refundMessage = '',
-  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory, pgPayment }: ViewProps) {
+  onRefundRequest, onRefundRefresh, refundOrder, refundOrderHistory, pgPayment,
+  paymentReady = false }: ViewProps) {
   const shownRefundOrder = refundOrder ?? pendingOrder;
   const active = reservation?.status === 'ACTIVE';
   const currentPendingOrder = pendingOrder?.reservationId === reservation?.id ? pendingOrder : undefined;
+  const waitingOrder = active && !!reservation.pendingOrderId && !currentPendingOrder;
   const seconds = active ? Math.max(0, Math.ceil((Date.parse(reservation.expiresAt) -
     (nowMs ?? Date.now())) / 1000)) : 0;
   const shownQuote = active ? reservation.quote : quote;
@@ -335,7 +388,7 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
       <p>예약 번호 {reservation.id}</p>
       <p role="status">서버 만료 시각 {new Date(reservation.expiresAt).toLocaleString('ko-KR')} · 남은 시간 {Math.floor(seconds / 60)}분 {seconds % 60}초</p>
       <p>예약 해제 후 수량을 수정하거나 상품을 제거할 수 있습니다. 결제·주문은 아직 확정되지 않았습니다.</p>
-      <button type="button" className="secondary-button" disabled={!!busy || !!currentPendingOrder} onClick={onRelease}>예약 해제</button>
+      <button type="button" className="secondary-button" disabled={!!busy || !!currentPendingOrder || waitingOrder} onClick={onRelease}>예약 해제</button>
     </section> : reservation && reservation.status !== 'RELEASED' &&
       !(reservation.status === 'CONSUMED' && pendingOrder?.status === 'PAID') ?
       <section className="cart-quote" aria-label="종료된 예약 상태">
@@ -379,12 +432,12 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
         </section> : <p role="status">현재 상품·재고를 확인해야 금액을 안내할 수 있습니다</p>}
         {!active && (shownQuote || retryAvailable) && onReserve ? <button type="button" className="primary-button" disabled={!!busy}
           onClick={onReserve}>{retryAvailable ? '이전 예약 결과 다시 확인' : '결제 준비 · 15분 재고 예약'}</button> : null}
-        <p className="section-note">결제 기능은 준비 중입니다. 이 금액은 결제 확정 금액이 아닙니다.</p>
+        <p className="section-note">{paymentReady ? '지금은 모의 결제만 되며 실제 청구는 없습니다.' : '결제 기능은 준비 중입니다.'} 이 금액은 결제 확정 금액이 아닙니다.</p>
       </>}
     {pendingOrder && !currentPendingOrder ? <p role="status">{pendingOrder.status === 'PAID' ? '완료된 주문' : '이전 주문'} {pendingOrder.id} ·
       {pendingOrder.status === 'EXPIRED' ? '기한 만료' : pendingOrder.status === 'PAID' ? '결제 확인 완료' : '결제대기'} ·
       <a href="/account/customer">본인 주문 확인</a></p> : null}
-    {currentPendingOrder ? null : children}
+    {currentPendingOrder || waitingOrder ? null : children}
     {active && onSubmitOrder ? <section className="cart-quote" aria-labelledby="pending-order-heading">
       <h2 id="pending-order-heading">결제대기 주문</h2>
       {currentPendingOrder ? <div role="status">
@@ -412,7 +465,7 @@ export function CartView({ items, quote, edits, busy, message, loading, onEdit, 
           {paymentAttempt ? <p role="status">모의 결제 시도 {paymentAttempt.status} · {won(paymentAttempt.amountWon)}</p> : null}
         </div> : null}
         {currentPendingOrder.status === 'PENDING_PAYMENT' ? pgPayment : null}
-      </div> : <>
+      </div> : waitingOrder ? <p role="status">결제대기 주문을 불러오고 있습니다</p> : <>
         <label htmlFor="checkout-address">받는 분 배송지</label>
         <select id="checkout-address" value={selectedAddressId} disabled={!!busy}
           onChange={(event) => onAddressChange?.(event.currentTarget.value)}>
@@ -528,13 +581,14 @@ export default function CartPage() {
   const refundSelectionGate = useRef<ReturnType<typeof createRefreshGate> | null>(null);
   if (refundSelectionGate.current === null) refundSelectionGate.current = createRefreshGate();
   const refundInteractionBusy = useRef(false);
-  const refresh = useCallback(async (signal?: AbortSignal) => {
+  const refresh = useCallback(async (signal?: AbortSignal, polling = false) => {
     if (!apiOrigin) throw new Error('장바구니 연결을 준비 중입니다');
     const generation = refreshGate.current!.begin();
     const isCurrent = () => !signal?.aborted && refreshGate.current!.isCurrent(generation);
+    const clearMessage = () => setMessage((current) => messageAfterRefresh(current, polling));
     const response = await fetch(`${apiOrigin}/customer/cart`, { credentials: 'include', signal, cache: 'no-store' });
     if (response.status === 401) throw new Error('로그인 후 장바구니를 이용해 주세요');
-    if (response.status === 403) throw new Error('구매자 역할로 전환해 주세요');
+    if (response.status === 403) throw new Error(customerLoginText);
     if (!response.ok) throw new Error('장바구니를 불러오지 못했습니다');
     const cartItems = await response.json() as CartItem[];
     if (!isCurrent()) return;
@@ -552,19 +606,19 @@ export default function CartPage() {
         if (!isCurrent()) return;
         setReservation(held);
         if (held.status === 'ACTIVE') {
-          setNowMs(Date.now()); setQuote(held.quote); setMessage('');
+          setNowMs(Date.now()); setQuote(held.quote); clearMessage();
           return;
         }
         window.sessionStorage.removeItem(reservationStorageKey);
         window.sessionStorage.removeItem(requestStorageKey);
-        setRetryAvailable(false);
+        setRetryAvailable(false); setMessage((current) => messageAfterEnd(current, polling));
       } else if (heldResponse.status === 404) {
         window.sessionStorage.removeItem(reservationStorageKey);
         window.sessionStorage.removeItem(requestStorageKey);
         setRetryAvailable(false);
         setReservation(undefined);
       } else if (heldResponse.status === 401 || heldResponse.status === 403) {
-        throw new Error('구매자 역할로 로그인한 뒤 예약을 확인해 주세요');
+        throw new Error(customerLoginText);
       } else throw new Error('예약 상태를 불러오지 못했습니다');
     }
     const discovered = await discoverActiveReservation(apiOrigin, window.sessionStorage, fetch, signal);
@@ -572,10 +626,10 @@ export default function CartPage() {
     if (discovered.kind === 'active') {
       setReservation(discovered.reservation);
       setRetryAvailable(false);
-      setNowMs(Date.now()); setQuote(discovered.reservation.quote); setMessage('');
+      setNowMs(Date.now()); setQuote(discovered.reservation.quote); clearMessage();
       return;
     }
-    if (cartItems.length === 0) { setQuote(undefined); setMessage(''); return; }
+    if (cartItems.length === 0) { setQuote(undefined); clearMessage(); return; }
     const quoted = await fetch(`${apiOrigin}/customer/cart/quote`,
       { credentials: 'include', signal, cache: 'no-store' });
     if (!isCurrent()) return;
@@ -589,14 +643,14 @@ export default function CartPage() {
     } else {
       const currentQuote = await quoted.json() as Quote;
       if (!isCurrent()) return;
-      setQuote(currentQuote); setMessage('');
+      setQuote(currentQuote); clearMessage();
     }
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     refresh(controller.signal).catch((error: unknown) => {
-      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '장바구니를 불러오지 못했습니다');
+      if (!controller.signal.aborted) setMessage(readable(error, '연결이 끊겨 장바구니를 불러오지 못했습니다. 새로고침해 주세요'));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); refreshGate.current?.invalidate(); };
   }, [refresh]);
@@ -606,8 +660,8 @@ export default function CartPage() {
     const controller = new AbortController();
     const display = window.setInterval(() => setNowMs(Date.now()), 1000);
     const verify = window.setInterval(() => {
-      void refresh(controller.signal).catch(() => {
-        if (!controller.signal.aborted) setMessage('예약 상태를 다시 확인하지 못했습니다. 잠시 후 재시도해 주세요');
+      void refresh(controller.signal, true).catch(() => {
+        if (!controller.signal.aborted) setMessage((current) => current || verifyFailed);
       });
     }, 5000);
     return () => { controller.abort(); window.clearInterval(display); window.clearInterval(verify); };
@@ -645,7 +699,7 @@ export default function CartPage() {
         setSelectedAddressId((current) => initialAddressId(found, current));
       }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '배송지를 불러오지 못했습니다');
+      if (!controller.signal.aborted) setMessage(readable(error, '연결이 끊겨 배송지를 불러오지 못했습니다. 새로고침해 주세요'));
     });
     return () => controller.abort();
   }, [reservation?.id, reservation?.status]);
@@ -660,6 +714,15 @@ export default function CartPage() {
       }).catch(() => {});
     return () => controller.abort();
   }, []);
+
+  const pendingReservationId = pendingOrder?.reservationId;
+  useEffect(() => {
+    if (!apiOrigin || !reservation || pendingReservationId === reservation.id) return;
+    const controller = new AbortController();
+    adoptPendingOrder(apiOrigin, window.sessionStorage, reservation, fetch, controller.signal)
+      .then((order) => { if (order && !controller.signal.aborted) setPendingOrder(order); }).catch(() => {});
+    return () => controller.abort();
+  }, [reservation, pendingReservationId]);
 
   const reloadRefunds = useCallback(async (orderId: string, signal?: AbortSignal) => {
     if (!apiOrigin) { setRefundMessage('환불 내역 연결을 준비 중입니다'); return; }
@@ -746,7 +809,7 @@ export default function CartPage() {
         attempt.status === 'DECLINED' ? '모의 결제가 거절됐습니다. 새 시도로 다시 시험할 수 있습니다' :
           '모의 결제 확인이 지연 중입니다. 본인 주문 상태를 다시 확인해 주세요');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '모의 결제 결과를 확인하지 못했습니다');
+      setMessage(readable(error, '연결이 끊겨 모의 결제 결과를 확인하지 못했습니다. 본인 주문 상태를 다시 확인해 주세요'));
     } finally { setBusy(''); }
   }
 
@@ -762,7 +825,7 @@ export default function CartPage() {
       setRefundMessage(result.amountFinal ? '환불 처리가 반영됐습니다' : '환불 요청을 접수했습니다');
       await reloadRefunds(refundOrder.id);
     } catch (error) {
-      if (isCurrent()) setRefundMessage(error instanceof Error ? error.message : '환불 요청 결과를 확인하지 못했습니다');
+      if (isCurrent()) setRefundMessage(readable(error, '연결이 끊겨 환불 요청 결과를 확인하지 못했습니다. 내역을 새로고침해 주세요'));
     } finally { refundInteractionBusy.current = false; setRefundBusy(false); }
   }
 
@@ -815,7 +878,7 @@ export default function CartPage() {
       }
     } catch (error) {
       setRetryAvailable(!!window.sessionStorage.getItem(requestStorageKey));
-      setMessage(error instanceof Error ? error.message : '예약 결과를 확인하지 못했습니다');
+      setMessage(readable(error, '연결이 끊겨 예약 결과를 확인하지 못했습니다. 같은 버튼으로 다시 확인해 주세요'));
     } finally { setBusy(''); }
   }
 
@@ -826,14 +889,14 @@ export default function CartPage() {
     try {
       const response = await fetch(`${apiOrigin}/customer/checkout/reservations/${encodeURIComponent(reservation.id)}`,
         { method: 'DELETE', credentials: 'include' });
-      if (!response.ok) throw new Error('예약을 해제하지 못했습니다. 서버 상태를 다시 확인해 주세요');
+      if (!response.ok) throw new Error(releaseFailure(response.status === 409 ? await conflictReason(response) : undefined));
       window.sessionStorage.removeItem(reservationStorageKey);
       window.sessionStorage.removeItem(requestStorageKey);
       setRetryAvailable(false);
       setReservation(await response.json() as Reservation);
       await refresh();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '예약을 해제하지 못했습니다');
+      setMessage(readable(error, '연결이 끊겨 예약이 해제됐는지 확인하지 못했습니다. 새로고침해 주세요'));
     } finally { setBusy(''); }
   }
 
@@ -856,12 +919,12 @@ export default function CartPage() {
         ...(method === 'PUT' ? { headers: { 'content-type': 'application/json' } } : {}),
         ...(method === 'PUT' ? { body: JSON.stringify({ quantity }) } : {}),
       });
-      if (response.status === 409) throw new Error('예약·상품 상태나 재고가 바뀌었습니다. 예약을 해제하고 항목을 확인해 주세요');
+      if (response.status === 409) throw new Error(mutationRefusal(await conflictReason(response)));
       if (!response.ok) throw new Error('장바구니 변경을 저장하지 못했습니다');
       try { await refresh(); }
       catch { setQuote(undefined); setMessage('변경은 저장됐지만 현재 내역을 확인하지 못했습니다. 새로고침해 주세요'); }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '장바구니 변경을 저장하지 못했습니다');
+      setMessage(readable(error, '연결이 끊겨 변경이 저장됐는지 확인하지 못했습니다. 새로고침해 주세요'));
     } finally { setBusy(''); }
   }
 
@@ -869,10 +932,10 @@ export default function CartPage() {
     reservation={reservation} retryAvailable={retryAvailable} nowMs={nowMs}
     addresses={addresses} selectedAddressId={selectedAddressId} onAddressChange={setSelectedAddressId}
     onSubmitOrder={() => void submitOrder()} pendingOrder={pendingOrder}
-    showMockPayment={showMockPayment} onMockPayment={(outcome) => void submitMockPayment(outcome)}
+    paymentReady={mockPaymentEnabled} showMockPayment={showMockPayment} onMockPayment={(outcome) => void submitMockPayment(outcome)}
     mockOutcome={mockOutcome} onMockOutcomeChange={setMockOutcome} paymentAttempt={paymentAttempt}
     pgPayment={pgMockEnabled && pendingOrder ? <PgMockPayment key={pendingOrder.id} orderId={pendingOrder.id}
-      disabled={refundBusy || (!!busy && busy !== 'pg')} onBusy={(value) => setBusy(value ? 'pg' : '')}
+      disabled={refundBusy || (!!busy && busy !== 'pg')} onBusy={(value) => { if (value) setMessage(''); setBusy(value ? 'pg' : ''); }}
       onOrder={(order, text) => { setMessage(text); setPendingOrder((old) =>
         (old && old.id === order.id ? { ...(order as PendingOrder), reservationId: old.reservationId } : old)); }} /> : null}
     refundCases={refundCases} refundBusy={refundBusy || !!busy} refundMessage={refundMessage}

@@ -155,7 +155,7 @@ for (const mode of ['503', 'lost', '401']) {
 await shot('more-failure', `${box} [role=alert]`, 'center');
 await fault('list', '');
 assert.deepEqual(seen.more, { 503: '이전 주문을 불러오지 못했습니다. 다시 조회해 주세요',
-  lost: '연결이 끊겨 이전 주문을 불러오지 못했습니다. 다시 조회해 주세요', 401: '구매자 역할로 로그인해 주세요' });
+  lost: '연결이 끊겨 이전 주문을 불러오지 못했습니다. 다시 조회해 주세요', 401: '로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요' });
 passes.push('more-failure');
 
 // 3. 끝까지 넘기기: 같은 시각 주문이 쪽 경계에 걸려도 빠짐·중복이 없다
@@ -203,7 +203,7 @@ for (const mode of ['503', '404', 'lost', '401']) {
   assert.deepEqual((await list()).filter(({ pressed }) => pressed).map(({ id }) => id), [expected[0]]);
 }
 assert.deepEqual(seen.select, { 503: '주문을 열지 못했습니다. 잠시 뒤 다시 선택해 주세요', 404: '본인 주문을 다시 확인해 주세요',
-  lost: '연결이 끊겨 주문을 열지 못했습니다. 다시 선택해 주세요', 401: '구매자 역할로 로그인해 주세요' });
+  lost: '연결이 끊겨 주문을 열지 못했습니다. 다시 선택해 주세요', 401: '로그아웃한 뒤 구매자 역할로 다시 로그인해 주세요' });
 await shot('select-failure', `${box} [role=alert]`, 'center');
 await fault('detail', '');
 passes.push('select-failure');

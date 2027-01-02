@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { Pool } from 'pg';
 import { createApp } from '../src/app.ts';
+import { decideRefundCase } from '../src/refunds/service.ts';
 import { assertOrderMutationQaTarget } from './order-schema-guard.mjs';
 import { cleanupRefundHttpFixture, refundCookies,
   seedRefundHttpFixture } from '../test-support/refund-http-fixture.mjs';
@@ -74,7 +75,8 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
     assert.equal(customerRows[0].id, created.id);
     assert.deepEqual(customerRows[0].lines.map(({ optionId, quantity }) => ({ optionId, quantity })),
       payload.lines);
-    for (const privateKey of ['decisionReason', 'preShipmentEvidence', 'attempts', 'providerRefundId']) {
+    assert.equal(customerRows[0].decisionReason, null);
+    for (const privateKey of ['preShipmentEvidence', 'attempts', 'providerRefundId']) {
       assert.equal(Object.hasOwn(customerRows[0], privateKey), false);
     }
     const customerDetailPath = `${customerPath}/${created.id}`;
@@ -143,6 +145,9 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
       cookies.admin, randomUUID());
     assert.equal(rejected.status, 200);
     assert.equal((await rejected.json()).status, 'REJECTED');
+    const rejectedView = await fetch(`${customerPath}/${rejectedCase.id}`,
+      { headers: { cookie: cookies.customer } }).then((response) => response.json());
+    assert.equal(rejectedView.decisionReason, '요청 조건 불충족');
 
     const adminCreatedResponse = await post(adminPath, { checkoutOrderId: ids.orderId,
       shipmentOrderId: ids.shipmentId, lines: [{ optionId: ids.optionId, quantity: 2 }],
@@ -179,6 +184,12 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
       { headers: { cookie: cookies.admin } });
     assert.equal(filtered.status, 200);
     assert.equal((await filtered.json()).length, 2);
+    const seoulDay = (await pool.query(`SELECT to_char(requested_at AT TIME ZONE 'Asia/Seoul','YYYY-MM-DD')
+      AS day FROM refund_cases WHERE id=$1`, [adminCreated.id])).rows[0].day;
+    const sameDay = await fetch(`${adminPath}?from=${seoulDay}&to=${seoulDay}&shipmentOrderId=${ids.shipmentId}`,
+      { headers: { cookie: cookies.admin } });
+    assert.equal(sameDay.status, 200);
+    assert.equal((await sameDay.json()).some(({ id }) => id === adminCreated.id), true);
     const stock = (await pool.query(`SELECT on_hand_quantity,sellable_quantity
       FROM inventory_levels WHERE option_id=$1`, [ids.optionId])).rows[0];
     assert.deepEqual(stock, { on_hand_quantity: 9, sellable_quantity: 7 });
@@ -189,6 +200,62 @@ test('refund HTTP keeps customer ownership and lets only admin decide and execut
         JOIN refund_cases c ON c.id=a.refund_case_id WHERE c.checkout_order_id=$1) AS events`,
     [ids.orderId])).rows[0];
     assert.deepEqual(persisted, { attempts: 2, events: 2 });
+  } finally {
+    if (app) await app.close();
+    for (const key of Object.keys(previous)) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+    if (ids) await cleanupRefundHttpFixture(pool, ids);
+    await pool.end();
+  }
+});
+
+test('refund HTTP resumes a stuck refund once and names a shipped shipment', {
+  skip: !process.env.DATABASE_URL || !process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 8 });
+  const previous = { APP_ENV: process.env.APP_ENV, PAYMENT_MODE: process.env.PAYMENT_MODE,
+    API_HOST: process.env.API_HOST };
+  let app; let ids;
+  try {
+    await assertOrderMutationQaTarget(pool, process.env.S5_PAYMENT_TEST_DB_SYSTEM_ID);
+    ids = await seedRefundHttpFixture(pool);
+    const cookies = refundCookies(ids);
+    Object.assign(process.env, { APP_ENV: 'development', PAYMENT_MODE: 'mock', API_HOST: '127.0.0.1' });
+    app = await createApp();
+    await app.listen(0, '127.0.0.1');
+    const base = `http://127.0.0.1:${app.getHttpServer().address().port}`;
+    const post = (path, cookie, body = {}) => fetch(`${base}${path}`, { method: 'POST',
+      headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body) });
+    const customerPath = `/customer/checkout/orders/${ids.orderId}/refund-cases`;
+    const payload = { shipmentOrderId: ids.shipmentId, lines: [{ optionId: ids.optionId, quantity: 1 }],
+      reasonCode: 'customer_request', reason: '출고 전 일부 취소 요청' };
+    const created = await (await post(customerPath, cookies.customer, payload)).json();
+    const resumePath = `/refunds/admin/cases/${created.id}/resume`;
+    assert.equal((await post(resumePath, cookies.admin)).status, 409);
+    // 승인은 저장됐지만 환불 실행 전에 멈춘 상태를 만든다.
+    const admin = (await pool.query(`SELECT account_id AS id FROM account_roles
+      WHERE role='admin' AND account_id=ANY($1::uuid[])`, [ids.accounts])).rows[0];
+    const reserved = await decideRefundCase(pool, { adminAccountId: admin.id, caseId: created.id,
+      idempotencyKey: randomUUID(), decision: 'approve', reason: '미출고 확인', preShipmentConfirmed: true,
+      preShipmentEvidence: 'ADMIN_CONFIRMED_NOT_DISPATCHED',
+      lines: [{ optionId: ids.optionId, restockMode: 'none' }] });
+    assert.equal(reserved.status, 'PROCESSING');
+    assert.equal((await post(resumePath, cookies.seller)).status, 403);
+    const resumed = await post(resumePath, cookies.admin);
+    assert.equal(resumed.status, 200, await resumed.clone().text());
+    const view = await resumed.json();
+    assert.equal(view.status, 'REFUNDED');
+    assert.deepEqual(view.attempts.map(({ id, events }) => [id, events.length]), [[reserved.attemptId, 1]]);
+    assert.equal((await post(resumePath, cookies.admin)).status, 409);
+
+    await pool.query(`UPDATE shipment_fulfillments SET status='SHIPPED',carrier_code='hanjin',
+      tracking_number='QAREFUND1',first_shipped_at=now(),shipped_at=now(),updated_at=now()
+      WHERE shipment_order_id=$1`, [ids.shipmentId]);
+    const shipped = await post(customerPath, cookies.customer, payload);
+    assert.equal(shipped.status, 409);
+    assert.deepEqual(await shipped.json(), { status: 'refund_conflict', reason: 'Shipment already shipped' });
   } finally {
     if (app) await app.close();
     for (const key of Object.keys(previous)) {

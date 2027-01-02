@@ -57,6 +57,8 @@ export async function handle<T>(operation: () => Promise<T>): Promise<T> {
     if (message === 'Support unavailable') throw new NotFoundException();
     if (message === 'Support conflict')
       throw new ConflictException({ status: 'support_conflict' });
+    if (message === 'Support claim decided')
+      throw new ConflictException({ status: 'support_conflict', reason: 'Claim already decided' });
     if (message === 'Support image limit')
       throw new ConflictException({ status: 'image_limit' });
     if (['Image too large','Image dimensions exceeded'].includes(message))

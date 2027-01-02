@@ -51,7 +51,8 @@ export class SellerFulfillmentController {
       }
       if (message === 'Fulfillment unavailable') throw new NotFoundException();
       if (message === 'Fulfillment conflict') {
-        throw new ConflictException({ status: 'fulfillment_conflict' });
+        throw new ConflictException({ status: 'fulfillment_conflict',
+          ...(error instanceof Error && typeof error.cause === 'string' ? { reason: error.cause } : {}) });
       }
       return this.databaseUnavailable(error);
     }

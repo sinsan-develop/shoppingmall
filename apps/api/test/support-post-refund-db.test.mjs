@@ -185,13 +185,16 @@ test(`${scenario === 'pre_success' ? 'PRE' : 'POST'} refund ${scenario} preserve
       return;
     }
     if (scenario === 'pre_success' || scenario === 'pre_shipped') {
-      const pre = await createRefundCase(pool, {
-        actorAccountId: ids.customer,actorRole: 'customer',
+      const requestPre = (actorRole) => createRefundCase(pool, {
+        actorAccountId: ids[actorRole],actorRole,
         checkoutOrderId: ids.order,shipmentOrderId: ids.shipment,
         lines: [{ optionId: ids.option,quantity: 1 }],
         reasonCode: 'customer_request',reason: '기존 PRE 경로 회귀',
         idempotencyKey: randomUUID(),
       });
+      if (scenario === 'pre_shipped') await assert.rejects(() => requestPre('customer'),
+        { message: 'Refund conflict',cause: 'Shipment already shipped' });
+      const pre = await requestPre(scenario === 'pre_shipped' ? 'admin' : 'customer');
       const preDecision = { adminAccountId: ids.admin,caseId: pre.id,
         idempotencyKey: randomUUID(),decision: 'approve',reason: '미출고 확인',
         preShipmentConfirmed: true,

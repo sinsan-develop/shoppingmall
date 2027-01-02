@@ -28,6 +28,13 @@ export async function findAttemptForUpdate(client: PoolClient,
   return found.rows[0] ?? null;
 }
 
+/** A sale stop cancels the hold but keeps the order; its payment could only end in review. */
+export async function reservationCancelled(client: PoolClient, orderId: string): Promise<boolean> {
+  const held = await client.query<{ status: string }>(`SELECT h.status FROM checkout_reservations h
+    JOIN checkout_orders o ON o.reservation_id=h.id WHERE o.id=$1`, [orderId]);
+  return held.rows[0]?.status === 'CANCELLED';
+}
+
 export async function insertAttempt(client: PoolClient, input: {
   orderId: string; provider: PaymentAttemptRow['provider']; providerOrderId: string;
   requestedWon: number; idempotencyKey: string; requestFingerprint: string;

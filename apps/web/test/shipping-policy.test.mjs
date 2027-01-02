@@ -39,3 +39,28 @@ test('operator sees global locks and seller-specific pending requests with expli
   assert.match(readFileSync(new URL('../app/account/page.tsx', import.meta.url), 'utf8'), /\/account\/seller\/shipping/);
   assert.match(readFileSync(new URL('../app/account/page.tsx', import.meta.url), 'utf8'), /\/account\/admin\/shipping/);
 });
+
+test('seller request starts from the ranges the seller set, not the operator ranges', () => {
+  const html = renderToStaticMarkup(createElement(SellerShippingView, {
+    policy: { ...policy, blockedPostalRanges: [{ start: '63000', end: '63199' }] },
+    sellerBlockedPostalRanges: [{ start: '63100', end: '63199' }],
+    requests: [], busy: false, onRequest: () => {},
+  }));
+  assert.match(html, /<textarea[^>]*name="blockedPostalRanges"[^>]*>63100-63199<\/textarea>/);
+  assert.match(html, /배송 불가 구간 1개/);
+  const none = renderToStaticMarkup(createElement(SellerShippingView, {
+    policy: { ...policy, blockedPostalRanges: [{ start: '63000', end: '63099' }] },
+    sellerBlockedPostalRanges: [], requests: [], busy: false, onRequest: () => {},
+  }));
+  assert.match(none, /<textarea[^>]*name="blockedPostalRanges"[^>]*><\/textarea>/);
+});
+
+test('seller sees the request result once, right after the request button', () => {
+  const html = renderToStaticMarkup(createElement(SellerShippingView, {
+    policy, sellerBlockedPostalRanges: [], requests: [], busy: false, message: '요청 결과', onRequest: () => {},
+  }));
+  assert.match(html, /변경 요청 보내기<\/button><\/form><p role="status">요청 결과<\/p>/);
+  assert.equal(html.split('요청 결과').length, 2);
+  assert.doesNotMatch(readFileSync(new URL('../app/account/seller/shipping/page.tsx', import.meta.url), 'utf8'),
+    /onRequest=\{requestChange\} \/>\{message/);
+});

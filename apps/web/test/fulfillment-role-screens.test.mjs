@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -81,8 +82,54 @@ test('seller shipped detail exposes the saved carrier and tracking number', asyn
     sellerProps({ selected: { ...sellerDetail, status: 'SHIPPED',
       carrierCode: 'hanjin', trackingNumber: 'TRACK123' } })));
 
-  assert.match(html, /택배사 hanjin/);
+  assert.match(html, /택배사 한진택배</);
   assert.match(html, /운송장 TRACK123/);
+});
+
+test('carrier names replace stored codes and keep an unknown code visible', async () => {
+  const { SellerFulfillmentView } =
+    await import('../app/account/seller/orders/page.tsx');
+  for (const [carrierCode, carrierName, expected] of [['cj_logistics', null, 'CJ대한통운'],
+    ['korea_post', null, '우체국택배'], ['lotte', null, '롯데택배'], ['other', '지역 택배', '기타 · 지역 택배'],
+    ['new_carrier', null, 'new_carrier']]) {
+    const html = renderToStaticMarkup(createElement(SellerFulfillmentView, sellerProps({
+      selected: { ...sellerDetail, status: 'SHIPPED', carrierCode, carrierName, trackingNumber: 'T1' } })));
+    assert.ok(html.includes(`<p>택배사 ${expected}</p>`), expected);
+  }
+});
+
+test('a blocked save names the refund and otherwise keeps the general notice', async () => {
+  const { fulfillmentConflictMessage } = await import('../app/account/fulfillment-ui.ts');
+  assert.match(await fulfillmentConflictMessage(Response.json(
+    { status: 'fulfillment_conflict', reason: 'Refund in progress' }, { status: 409 })), /환불이 진행 중/);
+  for (const response of [Response.json({ status: 'fulfillment_conflict' }, { status: 409 }),
+    Response.json({ reason: 'Something new' }, { status: 409 }), new Response('', { status: 409 })])
+    assert.equal(await fulfillmentConflictMessage(response),
+      '다른 처리로 상태가 변경되어 최신 정보를 다시 불러왔습니다');
+  for (const path of ['../app/account/seller/orders/page.tsx', '../app/account/admin/fulfillment/page.tsx'])
+    assert.match(readFileSync(new URL(path, import.meta.url), 'utf8'), /fulfillmentConflictMessage\(response\)/);
+});
+
+test('admin sees no correction form for a cancelled shipment', async () => {
+  const { AdminFulfillmentView } =
+    await import('../app/account/admin/fulfillment/page.tsx');
+  const html = renderToStaticMarkup(createElement(AdminFulfillmentView,
+    adminProps({ selected: { ...adminDetail, status: 'CANCELLED' } })));
+  assert.match(html, /취소된 발송 주문은 정정할 수 없습니다/);
+  assert.doesNotMatch(html, /name="correctedStatus"|정정 저장/);
+  assert.match(html, /사건 이력/);
+});
+
+test('admin setting date and event time follow Korean time', async () => {
+  const { AdminFulfillmentView } =
+    await import('../app/account/admin/fulfillment/page.tsx');
+  const occurredAt = '2026-10-06T16:30:00Z';
+  const html = renderToStaticMarkup(createElement(AdminFulfillmentView, adminProps({
+    setting: { owoolSellerId: 'seller-a', version: 2, updatedAt: '2026-10-06T16:00:00.000Z' },
+    selected: { ...adminDetail, events: [{ ...adminDetail.events[0], occurredAt }] } })));
+  assert.match(html, /최종 변경일 2026-10-07/);
+  assert.match(html, /사건 시각 2026\. 10\. 7\./);
+  assert.match(html, /1:30/);
 });
 
 test('seller and admin lists expose cursor pagination without duplicate append', async () => {

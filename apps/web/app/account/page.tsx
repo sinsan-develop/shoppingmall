@@ -33,6 +33,7 @@ export function AccountRoleLinks({ role }: { role: Session['role'] }) {
   </nav>;
   return <nav className="account-role-links" aria-label="구매자 메뉴">
     <a className="primary-button" href="/account/customer">찜·재입고·배송지·주문·알림 설정</a>
+    <a className="secondary-button" href="/cart">장바구니</a>
     <a className="secondary-button" href="/account/seller/apply">판매자 신청</a>
   </nav>;
 }

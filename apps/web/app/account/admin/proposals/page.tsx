@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { PrivateImage } from '../../private-image';
 import { useHashTarget } from '../hash-target';
+import { approvalFailure, cancelFailure } from './failure-text';
 
 type Proposal = { productId: string; revisionId: string; title: string; sellerName: string; proposedAt: string;
   description: string; originLabel: string; shippingMode: 'seller_direct' | 'owool_fulfillment';
@@ -195,11 +196,11 @@ export default function AdminProposalsPage() {
   }, []);
 
   /** 409 뒤에는 화면이 이미 오래됐으므로 목록을 새로 읽고, 다시 제출된 상품이면 그 까닭을 알린다. */
-  async function refreshAfterConflict(response: Response, fallback: string) {
-    const body = await response.json().catch(() => null) as { status?: string } | null;
+  async function refreshAfterConflict(response: Response, failure: string | ((reason?: string) => string)) {
+    const body = await response.json().catch(() => null) as { status?: string; reason?: string } | null;
     await load();
     setMessage(body?.status === 'proposal_changed' ?
-      '판매자가 내용을 고쳐 다시 요청한 상품입니다. 새 내용과 사진을 확인해 주세요' : fallback);
+      '판매자가 내용을 고쳐 다시 요청한 상품입니다. 새 내용과 사진을 확인해 주세요' : typeof failure === 'string' ? failure : failure(body?.reason));
   }
 
   async function reject(revisionId: string, reason: string, proposedAt: string) {
@@ -230,10 +231,11 @@ export default function AdminProposalsPage() {
         body: JSON.stringify({ proposedAt }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      const failure = '상품을 승인하지 못했습니다. 사진·옵션과 요청 상태를 확인해 주세요';
+      const failure = (reason?: string) => approvalFailure(response.status, reason);
       if (response.status === 409) { await refreshAfterConflict(response, failure); return; }
       if (!response.ok) {
-        setMessage(response.status === 503 ? '사진 검사 서비스를 사용할 수 없어 공개하지 않았습니다' : failure);
+        await load();
+        setMessage(failure());
         return;
       }
       await load(); setMessage('검사를 통과한 상품을 승인·공개하고 운영 이력을 기록했습니다');
@@ -292,11 +294,12 @@ export default function AdminProposalsPage() {
         body: JSON.stringify({ reason }),
       });
       if (response.status === 401 || response.status === 403) { setState('unauthorized'); return; }
-      if (response.status === 404) { setMessage('예약 번호를 찾지 못했습니다. 다시 확인해 주세요'); return; }
-      if (!response.ok) { setMessage('예약을 취소하지 못했습니다. 만료 여부와 사유를 확인해 주세요'); return; }
-      const result = await response.json() as { status: string };
-      setMessage(result.status === 'CANCELLED' ? '예약 취소 사유와 운영 이력을 기록했습니다' :
-        '이미 종료된 예약입니다. 상태를 확인해 주세요');
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { reason?: string } | null;
+        setMessage(cancelFailure(response.status, body?.reason));
+        return;
+      }
+      setMessage('예약 취소 사유와 운영 이력을 기록했습니다');
     } catch { setMessage('예약 관리 서버에 연결할 수 없습니다'); }
     finally { setBusy(false); }
   }

@@ -53,7 +53,8 @@ export class AdminFulfillmentController {
       }
       if (message === 'Fulfillment unavailable') throw new NotFoundException();
       if (message === 'Fulfillment conflict') {
-        throw new ConflictException({ status: 'fulfillment_conflict' });
+        throw new ConflictException({ status: 'fulfillment_conflict',
+          ...(error instanceof Error && typeof error.cause === 'string' ? { reason: error.cause } : {}) });
       }
       if (message === 'Fulfillment configuration unavailable') {
         throw new ServiceUnavailableException({ status: 'unavailable', dependency: 'database' });

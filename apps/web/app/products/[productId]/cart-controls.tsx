@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { readable } from '../../cart/coupon-text';
+import { customerLoginText } from '../../../lib/customer-login-text';
 
 type Option = { id: string; name: string; priceWon: number; sellableQuantity: number };
 type ViewProps = { option: Option; quantity: number; busy: boolean; stopped?: boolean;
@@ -8,6 +10,7 @@ type ViewProps = { option: Option; quantity: number; busy: boolean; stopped?: bo
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_ORIGIN ??
   (process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:9092');
+const reservedText = '결제 준비로 재고를 예약 중이라 담지 못했습니다. 장바구니에서 결제를 마치거나 예약을 해제한 뒤 다시 담아 주세요';
 const won = (value: number) => `${value.toLocaleString('ko-KR')}원`;
 
 export function ProductCartControlsView({ option, quantity, busy, stopped = false,
@@ -41,18 +44,22 @@ export function ProductCartControls({ option, stopped = false }: { option: Optio
         body: JSON.stringify({ quantity }),
       });
       if (response.status === 401) throw new Error('로그인 후 장바구니를 이용해 주세요');
-      if (response.status === 403) throw new Error('구매자 역할로 전환해 주세요');
-      if (response.status === 409) throw new Error('상품 상태나 재고가 바뀌었습니다. 다시 확인해 주세요');
+      if (response.status === 403) throw new Error(customerLoginText);
+      if (response.status === 409) {
+        const refusal = await response.json().catch(() => undefined) as { reason?: string } | undefined;
+        throw new Error(refusal?.reason === 'Active reservation exists' ? reservedText :
+          '상품 상태나 재고가 바뀌었습니다. 다시 확인해 주세요');
+      }
       if (!response.ok) throw new Error('장바구니에 담지 못했습니다');
       setMessage('장바구니에 담았습니다');
       window.location.assign('/cart');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '장바구니에 담지 못했습니다');
+      setMessage(readable(error, '연결이 끊겨 담겼는지 확인하지 못했습니다. 장바구니를 확인한 뒤 다시 담아 주세요'));
     } finally { setBusy(false); }
   }
   return <div>
     <ProductCartControlsView option={option} quantity={quantity} busy={busy} stopped={stopped}
       onQuantityChange={setQuantity} onAdd={add} />
-    {message ? <p role="status">{message} {message.includes('담았습니다') ? <a className="text-link" href="/cart">장바구니 보기</a> : null}</p> : null}
+    {message ? <p role="status">{message} {message.includes('담았습니다') || message === reservedText ? <a className="text-link" href="/cart">장바구니 보기</a> : null}</p> : null}
   </div>;
 }

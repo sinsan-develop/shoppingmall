@@ -49,6 +49,7 @@ export function AdminMonitoringView({ overview, from, to, sellerId, orderStatus,
       claimStatus: String(data.get('claimStatus') ?? '') });
   }
   return <main className="account-page">
+    <a className="text-link" href="/account">내 계정으로</a>
     <header className="account-card profile-card">
       <h1>관리자 관제</h1>
       <p>주문·상품매출·재고·클레임과 처리할 예외를 확인합니다. 자동 경보는 제공하지 않습니다.</p>
@@ -88,7 +89,8 @@ export function AdminMonitoringView({ overview, from, to, sellerId, orderStatus,
         <p>클레임 접수 {overview.summary.claimCount}건 · 승인 대기 {overview.summary.pendingApprovalCount}건 ·
           미처리 문의 {overview.summary.openQuestionCount}건</p>
         <small>주문은 기간 내 생성, 상품매출·미출고는 기간 내 결제, 클레임은 기간 내 접수 기준입니다.
-          재고·승인 대기·미처리 문의는 현재 상태입니다.</small>
+          재고·승인 대기·미처리 문의는 현재 상태입니다. 아래 클레임 목록은 상태를 고르지 않으면
+          기간과 관계없이 처리할 것을 모두 보입니다.</small>
       </section>
       <div className="catalog-admin-grid">
         <ExceptionList title="승인 대기"
@@ -172,7 +174,8 @@ export default function AdminMonitoringPage() {
           }
         }
       } catch (reason) {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '조회에 실패했습니다.');
+        if (!controller.signal.aborted) setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message :
+          '연결이 끊겨 조회하지 못했습니다. 다시 조회해 주세요.');
       } finally { if (!controller.signal.aborted) setBusy(false); }
     }
     void load();

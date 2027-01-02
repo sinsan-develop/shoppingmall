@@ -68,7 +68,7 @@ export default function CustomerProfilePage() {
       <a className="text-link" href="/account">내 계정으로</a>
       <h1>내 쇼핑과 배송 설정</h1>
       {state === 'loading' ? <p role="status">고객 정보 확인 중</p> : null}
-      {state === 'unauthorized' ? <p role="alert">구매자 로그인 후 이용할 수 있습니다</p> : null}
+      {state === 'unauthorized' ? <p role="alert">구매자 로그인 후 이용할 수 있습니다. 다른 역할이면 로그아웃한 뒤 구매자로 다시 로그인해 주세요</p> : null}
       {state === 'unavailable' ? <p role="alert">고객 정보를 불러올 수 없습니다</p> : null}
       {state === 'ready' ? (
         <div className="profile-grid">
@@ -88,10 +88,10 @@ export default function CustomerProfilePage() {
                 <label className="check-row"><input type="checkbox" checked={preferences.push} onChange={(event) => setPreferences({ ...preferences, push: event.target.checked })} /> 앱 푸시</label>
                 <button className="primary-button" type="submit" disabled={busy}>수신 설정 저장</button>
               </form>
+              {message ? <p role="status" className="profile-message">{message}</p> : null}
             </section>
             {apiOrigin ? <DeletionRequestPanel apiOrigin={apiOrigin} /> : null}
           </div>
-          {message ? <p role="status" className="profile-message">{message}</p> : null}
         </div>
       ) : null}
     </main>

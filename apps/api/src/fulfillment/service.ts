@@ -193,7 +193,7 @@ export class SellerFulfillmentService {
       });
       if (validated.status === 'SHIPPED' &&
           await lockBlockingRefundCases(client, shipmentOrderId)) {
-        throw new Error('Fulfillment conflict');
+        throw new Error('Fulfillment conflict', { cause: 'Refund in progress' });
       }
       const version = await updateSellerFulfillment(client, shipmentOrderId,
         expectedVersion, validated);
@@ -506,7 +506,7 @@ export class AdminFulfillmentService {
       });
       if (validated.status === 'SHIPPED' &&
           await lockBlockingRefundCases(client, shipmentOrderId)) {
-        throw new Error('Fulfillment conflict');
+        throw new Error('Fulfillment conflict', { cause: 'Refund in progress' });
       }
       const version = await updateAdminFulfillment(
         client, shipmentOrderId, body.expectedVersion, validated,

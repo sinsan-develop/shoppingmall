@@ -111,11 +111,12 @@ export async function readMonitoring(pool: Pool, filter: MonitoringFilter): Prom
     }>(`SELECT claim.id,claim.shipment_order_id AS "shipmentOrderId",
       claim.seller_id AS "sellerId",claim.status,claim.created_at AS "createdAt"
       FROM support_claims claim
-      WHERE claim.status IN ('REQUESTED','SELLER_REPLIED','APPROVED','REFUND_PROCESSING','REVIEW_REQUIRED')
-        AND ($1::uuid IS NULL OR claim.seller_id=$1)
-        AND ($2::text IS NULL OR claim.status=$2)
+      WHERE ($3::uuid IS NULL OR claim.seller_id=$3)
+        AND ((claim.status=$4 AND claim.created_at >= $1 AND claim.created_at < $2)
+          OR ($4::text IS NULL AND claim.status IN (
+            'REQUESTED','SELLER_REPLIED','APPROVED','REFUND_PROCESSING','REVIEW_REQUIRED')))
       ORDER BY claim.created_at DESC,claim.id DESC LIMIT 50`,
-      [filter.sellerId, filter.claimStatus])).rows.map((row) => ({
+      [filter.start, filter.endExclusive, filter.sellerId, filter.claimStatus])).rows.map((row) => ({
       ...row, createdAt: row.createdAt.toISOString(),
     }));
     const failedPayments = (await client.query<{

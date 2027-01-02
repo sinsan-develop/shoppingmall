@@ -151,7 +151,7 @@ test('admin previews, publishes and restores immutable home snapshots with audit
       firstId);
     const secondSave = await save(firstVersion, { menu: [], events: [], recommendations: [] });
     assert.equal(secondSave.status, 200);
-    const secondVersion = (await secondSave.json()).version;
+    let secondVersion = (await secondSave.json()).version;
     const secondPublished = await publish(secondVersion);
     assert.equal(secondPublished.status, 201);
     const secondId = (await secondPublished.json()).publicationId;
@@ -174,6 +174,30 @@ test('admin previews, publishes and restores immutable home snapshots with audit
     assert.deepEqual(audit.rows.find((row) => row.action === 'home.restored').details,
       { previousPublicationId: secondId, publicationId: firstId });
     const unavailableId = randomUUID();
+    const brokenMenuId = randomUUID();
+    const staleTitle = `QA-${runId}-stale`;
+    const staleId = (await pool.query(`INSERT INTO products(seller_id,category_id)
+      SELECT seller_id,category_id FROM products WHERE id=$1 RETURNING id`, [productId])).rows[0].id;
+    let stalePreview;
+    try {
+      await pool.query(`INSERT INTO product_revisions(product_id,version,title,description,origin_label,
+        shipping_mode,status,proposed_by_account_id)
+        VALUES ($1,1,$2,'QA 상품','경남 진주','seller_direct','draft',$3)`, [staleId, staleTitle, adminAccountId]);
+      const staleSaved = await save(secondVersion, { ...firstPayload, recommendations: [staleId],
+        menu: [...firstPayload.menu, { id: brokenMenuId, label: '잘못 연결', displayOrder: 3, visible: false,
+          target: { type: 'product', id: staleId } }] });
+      assert.equal(staleSaved.status, 200);
+      secondVersion = (await staleSaved.json()).version;
+      stalePreview = (await (await fetch(`${base}/home/admin/preview`, { headers: { cookie } })).json()).excluded;
+      assert.equal((await publish(secondVersion)).status, 400);
+    } finally {
+      await pool.query('DELETE FROM product_revisions WHERE product_id=$1', [staleId]);
+      await pool.query('DELETE FROM products WHERE id=$1', [staleId]);
+    }
+    assert.deepEqual(stalePreview.find((item) => item.id === staleId),
+      { kind: 'recommendation', id: staleId, reason: 'not_sellable', title: staleTitle });
+    assert.equal(stalePreview.find((item) => item.id === brokenMenuId).reason, 'hidden_invalid_target');
+    assert.equal(stalePreview.find((item) => item.id === hiddenMenuId).reason, 'hidden');
     const invalidPayload = { ...firstPayload, events: [{ ...event,
       productIds: [unavailableId], heroProductId: unavailableId }, future] };
     const invalidSaved = await save(secondVersion, invalidPayload);

@@ -107,7 +107,12 @@ export class PromotionAdminService {
       return result;
     } catch (error) {
       await client.query('ROLLBACK');
-      if ((error as { code?: string }).code === '23505') throw new Error('Promotion conflict');
+      if ((error as { code?: string }).code === '23505') {
+        const constraint = (error as { constraint?: string }).constraint;
+        throw new Error(constraint === 'promotion_codes_code_uq' ? 'Promotion code exists' :
+          constraint === 'promotion_grants_account_version_source_uq' ? 'Promotion already granted' :
+          'Promotion conflict');
+      }
       if ((error as { code?: string }).code === '23503' || (error as { code?: string }).code === '23514')
         throw new Error('Invalid promotion input');
       throw error;
@@ -123,6 +128,10 @@ export class PromotionAdminService {
       v.minimum_eligible_goods_won AS "minimumEligibleGoodsWon",
       v.amount_kind AS "amountKind",v.amount_value AS "amountValue",
       v.max_discount_won AS "maxDiscountWon",
+      coalesce((SELECT json_agg(json_build_object('code',pc.code,'version',pv.version)
+        ORDER BY pv.version,pc.code) FROM promotion_codes pc
+        JOIN promotion_versions pv ON pv.id=pc.version_id
+        WHERE pv.campaign_id=c.id),'[]'::json) AS codes,
       (SELECT count(*)::int FROM promotion_grants g
         JOIN promotion_versions gv ON gv.id=g.version_id
         WHERE gv.campaign_id=c.id AND g.source='direct') AS "directIssuedCount",

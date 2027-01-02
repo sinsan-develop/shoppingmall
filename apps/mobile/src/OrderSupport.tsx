@@ -56,7 +56,8 @@ export default function OrderSupport({ api, order, busy, run, pickAttachment }: 
       <Text>{subject.name} · 결제 수량 {subject.quantity}개</Text>
       {confirmation ? <Text>구매확정 완료</Text> : <>
         <Text>실제 상품 수령을 확인한 후 구매확정하세요.</Text>
-        <Switch accessibilityLabel="상품 수령 확인" value={received} disabled={busy} onValueChange={setReceived} />
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}><Text>상품 수령 확인</Text>
+          <Switch accessibilityLabel="상품 수령 확인" value={received} disabled={busy} onValueChange={setReceived} /></View>
         <Action label="구매확정" disabled={busy || !received} onPress={() => void run(async () => {
           const created = await api.confirmPurchase(order.id, subject.shipmentId, subject.optionId);
           setConfirmation({ id: created.id, reviewId: null, reviewStatus: null });
